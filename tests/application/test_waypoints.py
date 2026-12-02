@@ -2,7 +2,8 @@ from helpers.rig import Rig, build_rig
 
 from skywander.application.status import MountState
 from skywander.application.waypoints import avoidance_waypoint
-from skywander.domain.coordinates import HourAngleCoordinate
+from skywander.config import MountConfig
+from skywander.domain.coordinates import AxisAngles, HourAngleCoordinate
 from skywander.domain.limits import MountLimits
 from skywander.domain.pier import PierSide, axes_distance
 
@@ -74,3 +75,66 @@ def test_flip_passes_through_avoidance_waypoint() -> None:
     status = rig.service.status()
     assert status.pier_side is PierSide.WEST
     assert status.state is MountState.TRACKING
+
+
+def _low_rig(ha: float, config: MountConfig | None = None) -> Rig:
+    rig = build_rig(config=config, limits=MountLimits(min_altitude=-30))
+    rig.service.reset_at_home()
+    rig.service.goto(rig.sky(ha=ha, dec=20))
+    rig.run_until(lambda: rig.service.status().state is not MountState.SLEWING, timeout=300)
+    return rig
+
+
+def _watch(rig: Rig, target: AxisAngles) -> tuple[float, float, float]:
+    """Run to the end of the slew; return (closest to target, closest to home, max axis1)."""
+    closest, home, peak = 999.0, 999.0, 0.0
+    for _ in range(4000):
+        rig.run(0.1)
+        status = rig.service.status()
+        closest = min(closest, axes_distance(status.axes, target))
+        home = min(home, axes_distance(status.axes, rig.service.home_axes))
+        peak = max(peak, status.axes.axis1)
+        if status.state not in (MountState.SLEWING, MountState.PARKING):
+            break
+    return closest, home, peak
+
+
+def test_west_start_uses_east_formula_axes() -> None:
+    rig = _low_rig(-95)
+    assert rig.service.status().pier_side is PierSide.WEST
+    rig.service.goto(rig.sky(ha=40, dec=-30))
+    closest, _, peak = _watch(rig, AxisAngles(120, -90))
+    assert closest < 0.5
+    assert peak <= 195
+    assert rig.service.status().pier_side is PierSide.EAST
+
+
+def test_goto_home_passes_through_waypoint() -> None:
+    # home off the pole so that going home from the WEST side is a pier flip
+    rig = _low_rig(-95, MountConfig(home_axes=AxisAngles(90, -70)))
+    assert rig.service.status().pier_side is PierSide.WEST
+    rig.service.goto_home()
+    closest, _, peak = _watch(rig, AxisAngles(120, -70))
+    assert closest < 0.5
+    assert peak <= 195
+
+
+def test_park_passes_through_waypoint() -> None:
+    rig = _low_rig(95)
+    rig.service.set_park()
+    rig.service.goto(rig.sky(ha=-95, dec=20))
+    rig.run_until(lambda: rig.service.status().state is not MountState.SLEWING, timeout=300)
+    assert rig.service.status().pier_side is PierSide.WEST
+    rig.service.park()
+    closest, _, _ = _watch(rig, AxisAngles(120, -90))
+    assert closest < 0.5
+    assert rig.service.status().pier_side is PierSide.EAST
+
+
+def test_waypoint_disabled_skips_waypoint_and_home_leg() -> None:
+    rig = _low_rig(95, MountConfig(meridian_flip_waypoint=False))
+    rig.service.goto(rig.sky(ha=-40, dec=-30))
+    closest, home, _ = _watch(rig, AxisAngles(60, -90))
+    assert closest > 5
+    assert home > 5
+    assert rig.service.status().pier_side is PierSide.WEST

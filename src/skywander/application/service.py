@@ -299,7 +299,7 @@ class MountService:
         )
         legs: list[Destination] = []
         if waypoint is not None:
-            legs.append(fixed(self.geometry.to_axes(waypoint, pointing.side)))
+            legs.append(fixed(self.geometry.to_axes(waypoint, PierSide.EAST)))
         legs.append(fixed(self.home_axes))
         return legs
 
