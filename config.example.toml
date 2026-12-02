@@ -1,0 +1,97 @@
+# SkyWander — exemplo de configuração (Raspberry Pi com dois A4988).
+# Copie para /etc/skywander/config.toml e ajuste. Todos os ângulos em graus.
+
+[site]
+latitude = -20.3367        # sul negativo
+longitude = -40.3351       # leste positivo
+elevation = 6.0            # metros
+pressure_hpa = 1013.25     # 0 desliga a correção de refração
+temperature_c = 20.0
+relative_humidity = 0.7
+
+[mount]
+pier_side_preference = "best"   # best | east | west | east_only | west_only | same_only
+meridian_flip_waypoint = true   # passa pela home ao trocar de lado do pilar
+auto_meridian_flip = false      # faz o flip sozinho ao atingir o limite do meridiano
+goto_rate_deg_s = 3.0
+guide_rate_sidereal = 0.5       # pulse guiding, em múltiplos da taxa sideral
+sync_pole_limit = 85.0          # recusa sync com |dec| acima disto
+goto_settle_seconds = 1.0
+release_manual_to_home = false  # gamepad: ao sair do modo manual, volta para a home
+# home_axes = [90.0, -90.0]     # padrão OnStepX: polo, contrapeso para baixo
+
+[limits]
+min_altitude = -10.0
+max_altitude = 90.0
+meridian_east = 15.0     # quanto pode passar do meridiano no lado leste do pilar
+meridian_west = 15.0
+dec_min = -90.0
+dec_max = 90.0
+axis1_min = -180.0
+axis1_max = 180.0
+
+[startup]
+# assume_home: ao ligar sem park gravado, considera a montagem na home (padrão OnStepX).
+# untrusted: exige sync ou "reset at home" antes de goto.
+mode = "assume_home"
+
+[state]
+path = "/var/lib/skywander/state.json"
+
+[axes.ra]
+driver = "gpio"
+motor_steps_per_rev = 200
+microsteps = 1            # MS1..MS3 do A4988 fixos em passo inteiro
+gear_ratio = 99.5
+reversed = false          # confira com `skywander diag jog ra 5` (docs/commissioning.md)
+backlash_steps = 0
+max_rate_deg_s = 3.0
+acceleration_deg_s2 = 2.0
+abort_deceleration_deg_s2 = 8.0
+
+[axes.ra.driver_options]
+step_pin = 19
+dir_pin = 26
+# enable_pin = 21
+
+[axes.dec]
+driver = "gpio"
+motor_steps_per_rev = 200
+microsteps = 1
+gear_ratio = 99.5
+reversed = false
+backlash_steps = 0
+max_rate_deg_s = 3.0
+acceleration_deg_s2 = 2.0
+abort_deceleration_deg_s2 = 8.0
+
+[axes.dec.driver_options]
+step_pin = 2
+dir_pin = 3
+
+[frontends.stellarium]
+port = 10000
+
+[frontends.lx200]
+port = 9999
+
+[frontends.indi]
+port = 7624
+
+[frontends.alpaca]
+port = 11111
+
+[frontends.button]
+pin = 17
+active_low = true
+debounce_ms = 50
+action = "goto_home"
+
+[frontends.gamepad]
+max_rate_deg_s = 2.0
+deadzone = 0.12
+[frontends.gamepad.buttons]
+BTN_SOUTH = "toggle_manual"
+BTN_EAST = "abort"
+BTN_WEST = "goto_home"
+BTN_NORTH = "toggle_tracking"

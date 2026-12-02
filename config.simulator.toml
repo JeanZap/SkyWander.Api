@@ -1,0 +1,30 @@
+# Roda tudo sem hardware (PC de desenvolvimento): `skywander run --config config.simulator.toml`
+
+[site]
+latitude = -20.3367
+longitude = -40.3351
+elevation = 6.0
+
+[startup]
+mode = "assume_home"
+
+[state]
+path = "state.json"
+
+[axes.ra]
+driver = "simulated"
+
+[axes.dec]
+driver = "simulated"
+
+[frontends.stellarium]
+port = 10000
+
+[frontends.lx200]
+port = 9999
+
+[frontends.indi]
+port = 7624
+
+[frontends.alpaca]
+port = 11111
