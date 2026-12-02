@@ -2,10 +2,12 @@ from helpers.rig import Rig, build_rig
 
 from skywander.application.status import MountState
 from skywander.application.waypoints import avoidance_waypoint
-from skywander.config import MountConfig
+from skywander.config import MountConfig, StartupMode
 from skywander.domain.coordinates import AxisAngles, HourAngleCoordinate
 from skywander.domain.limits import MountLimits
 from skywander.domain.pier import PierSide, axes_distance
+from skywander.domain.pointing_model import ModelTerms
+from skywander.persistence.store import MemoryModelStore
 
 SOUTH = -20.3367
 HOME_SOUTH = HourAngleCoordinate(90, -90)
@@ -138,3 +140,35 @@ def test_waypoint_disabled_skips_waypoint_and_home_leg() -> None:
     assert closest > 5
     assert home > 5
     assert rig.service.status().pier_side is PierSide.WEST
+
+
+def _modelled_low_west_rig(home: AxisAngles | None = None) -> Rig:
+    """Low on the WEST side with a 1 degree index-error model active."""
+    store = MemoryModelStore()
+    store.save(ModelTerms(ih=3600))
+    rig = build_rig(
+        config=MountConfig(home_axes=home), limits=MountLimits(min_altitude=-30),
+        model_store=store,
+    )
+    rig.service.startup(StartupMode.ASSUME_HOME)
+    assert rig.service.geometry.model is not None
+    rig.service.goto(rig.sky(ha=-95, dec=20))
+    rig.run_until(lambda: rig.service.status().state is not MountState.SLEWING, timeout=300)
+    assert rig.service.status().pier_side is PierSide.WEST
+    return rig
+
+
+def test_waypoint_uses_raw_mount_axes_with_a_model() -> None:
+    """OnStepX places the waypoint in mount coordinates: the model does not move it."""
+    rig = _modelled_low_west_rig()
+    rig.service.goto(rig.sky(ha=40, dec=-30))
+    closest, _, _ = _watch(rig, AxisAngles(120, -90))
+    assert closest < 0.01
+
+
+def test_home_at_zero_skips_waypoint_with_a_model() -> None:
+    rig = _modelled_low_west_rig(home=AxisAngles(0, -90))
+    rig.service.goto(rig.sky(ha=40, dec=-30))
+    closest, home, _ = _watch(rig, AxisAngles(120, -90))
+    assert closest > 5
+    assert home < 0.01

@@ -332,8 +332,11 @@ class MountService:
         return _GotoPlan(side, legs)
 
     def _flip_legs(self, pointing: _Pointing) -> list[Destination]:
-        """Legs before the destination on a pier flip: optional horizon avoidance, then home."""
-        home = self.geometry.from_axes(self.home_axes, last_side=None)[0]
+        """Legs before the destination on a pier flip: optional horizon avoidance, then home.
+
+        Like OnStepX, home and the waypoint are raw mount coordinates: the model is skipped."""
+        raw = replace(self.geometry, model=None)
+        home = raw.from_axes(self.home_axes, last_side=None)[0]
         waypoint = avoidance_waypoint(
             pointing.position,
             self.geometry.altitude(pointing.position),
@@ -344,7 +347,7 @@ class MountService:
         )
         legs: list[Destination] = []
         if waypoint is not None:
-            legs.append(fixed(self.geometry.to_axes(waypoint, PierSide.EAST)))
+            legs.append(fixed(raw.to_axes(waypoint, PierSide.EAST)))
         legs.append(fixed(self.home_axes))
         return legs
 
