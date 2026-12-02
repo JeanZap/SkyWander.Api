@@ -184,3 +184,26 @@ def test_forward_wraps_hour_angle(ha: float, ih: float, expected: float) -> None
     observed = model.mount_to_observed(HourAngleCoordinate(ha, 20.0), PierSide.EAST)
     assert observed.ha == pytest.approx(expected, abs=1e-9)
     assert -180.0 < observed.ha <= 180.0
+
+
+def test_clustered_stars_are_rejected() -> None:
+    """Three stars within ~2 degrees fit with tiny residuals but a model wild elsewhere."""
+    clustered = [
+        (-30.0, -30.0, PierSide.WEST),
+        (-29.0, -31.0, PierSide.WEST),
+        (-31.0, -29.5, PierSide.WEST),
+    ]
+    stars = make_stars(PointingModel(TRUTH, LATITUDE), clustered)
+    with pytest.raises(InvalidRequest, match="spread"):
+        fit_model(stars, LATITUDE)
+
+
+def test_stars_in_a_small_triangle_are_rejected() -> None:
+    triangle = [
+        (-30.0, -30.0, PierSide.WEST),
+        (-28.0, -30.0, PierSide.WEST),
+        (-30.0, -28.0, PierSide.WEST),
+    ]
+    stars = make_stars(PointingModel(TRUTH, LATITUDE), triangle)
+    with pytest.raises(InvalidRequest, match="spread"):
+        fit_model(stars, LATITUDE)

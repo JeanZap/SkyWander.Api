@@ -26,6 +26,10 @@ _INVERSE_TOLERANCE = 0.125 * _ARCSEC
 _FIT_ITERATIONS = 10
 _FIT_STEP_TOLERANCE = 1e-6  # arc-seconds
 _JACOBIAN_STEP = 1.0  # arc-seconds
+# Largest condition number of the column-normalised Jacobian accepted. Well-spread star sets
+# measure 5-95; three stars inside a 2 degree triangle measure ~400 and amplify centring
+# noise into errors of degrees away from them.
+_MAX_CONDITION = 250.0
 
 # OnStepX `AlignBounds`, arc-seconds.
 _BOUNDS = {
@@ -225,6 +229,12 @@ def fit_model(stars: Sequence[AlignmentStar], latitude: float) -> FitResult:
         jacobian = _jacobian(residuals, values)
         if np.linalg.matrix_rank(jacobian) < len(names):
             raise InvalidRequest("alignment stars do not constrain the pointing model")
+        normalised = jacobian / np.linalg.norm(jacobian, axis=0)
+        if np.linalg.cond(normalised) > _MAX_CONDITION:
+            raise InvalidRequest(
+                "alignment stars are too close together to fit the pointing model; "
+                "spread them across the sky"
+            )
         # Gauss-Newton: J = dr/dx, so r(x + dx) ~ r(x) + J dx; minimise over dx.
         step, *_ = np.linalg.lstsq(jacobian, -residuals(values), rcond=None)
         values = values + step
