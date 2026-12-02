@@ -115,6 +115,9 @@ class Lx200Session:
             "hR": lambda _: self._attempt(self._mount.unpark),
             "hC": lambda _: self._attempt(self._mount.goto_home),
             "hF": lambda _: self._attempt(self._mount.reset_at_home),
+            "A+": lambda _: self._attempt(self._mount.align_add_star),
+            "AC": lambda _: self._attempt(self._mount.align_clear),
+            "A": self._align_start,
             "Te": lambda _: self._attempt(lambda: self._mount.set_tracking(True)),
             "Td": lambda _: self._attempt(lambda: self._mount.set_tracking(False)),
         }
@@ -260,6 +263,11 @@ class Lx200Session:
     def _pulse_guide(self, argument: str) -> None:
         direction = _DIRECTIONS[argument[0]]
         self._mount.pulse_guide(direction, int(argument[1:]))
+
+    def _align_start(self, argument: str) -> str:
+        if len(argument) != 1 or argument not in "23456789":
+            return "0"
+        return self._attempt(lambda: self._mount.align_start(int(argument)))
 
     def _attempt(self, action: Callable[[], None]) -> str:
         try:

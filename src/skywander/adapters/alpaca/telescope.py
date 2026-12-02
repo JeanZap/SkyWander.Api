@@ -16,12 +16,14 @@ INVALID_VALUE = 0x401
 VALUE_NOT_SET = 0x402
 INVALID_WHILE_PARKED = 0x408
 INVALID_OPERATION = 0x40B
+ACTION_NOT_IMPLEMENTED = 0x40C
 DRIVER_ERROR = 0x500
 
 _TRACKING_RATES = [TrackingRate.SIDEREAL, TrackingRate.LUNAR, TrackingRate.SOLAR,
                    TrackingRate.KING]
 _GUIDE_DIRECTIONS = [GuideDirection.NORTH, GuideDirection.SOUTH, GuideDirection.EAST,
                      GuideDirection.WEST]
+ALIGN_ACTIONS = ["Align.Start", "Align.AddStar", "Align.Clear"]
 _PIER_SIDE = {PierSide.EAST: 0, PierSide.WEST: 1}
 
 
@@ -106,7 +108,7 @@ class AlpacaTelescope:
             "driverinfo": constant("SkyWander mount controller"),
             "driverversion": constant(__version__),
             "interfaceversion": constant(3),
-            "supportedactions": constant([]),
+            "supportedactions": constant(list(ALIGN_ACTIONS)),
             "alignmentmode": constant(2),
             "equatorialsystem": constant(2),
             "doesrefraction": constant(True),
@@ -157,7 +159,8 @@ class AlpacaTelescope:
             "aperturediameter": _not_implemented,
             "focallength": _not_implemented,
         }
-        self._setters: dict[str, Callable[[Parameters], None]] = {
+        self._setters: dict[str, Callable[[Parameters], Any]] = {
+            "action": self._action,
             "connected": lambda p: self._validate_connected(p),
             "tracking": lambda p: mount.set_tracking(p.boolean("Tracking")),
             "trackingrate": lambda p: mount.set_tracking_rate(
@@ -194,11 +197,11 @@ class AlpacaTelescope:
             raise UnknownMember(member)
         return self._call(getter, params)
 
-    def put(self, member: str, params: Parameters) -> None:
+    def put(self, member: str, params: Parameters) -> Any:
         setter = self._setters.get(member)
         if setter is None:
             raise UnknownMember(member)
-        self._call(setter, params)
+        return self._call(setter, params)
 
     @staticmethod
     def _call(function: Callable[[Parameters], Any], params: Parameters) -> Any:
@@ -244,6 +247,21 @@ class AlpacaTelescope:
         if not -90 <= value <= 90:
             raise AlpacaError(INVALID_VALUE, "declination out of range")
         self._target_dec = value
+
+    def _action(self, params: Parameters) -> str:
+        name = params.text("Action")
+        if name == "Align.Start":
+            stars = params.integer("Parameters")
+            if not 2 <= stars <= 9:
+                raise AlpacaError(INVALID_VALUE, "Parameters must be between 2 and 9 stars")
+            self._mount.align_start(stars)
+        elif name == "Align.AddStar":
+            self._mount.align_add_star()
+        elif name == "Align.Clear":
+            self._mount.align_clear()
+        else:
+            raise AlpacaError(ACTION_NOT_IMPLEMENTED, f"action {name} not implemented")
+        return "ok"
 
     def _axis_rates(self, params: Parameters) -> list[dict[str, float]]:
         if params.integer("Axis") not in (0, 1):

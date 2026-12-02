@@ -34,6 +34,9 @@ GUIDER_INTERFACE = 4
 MAIN = "Main Control"
 MOTION = "Motion Control"
 SITE = "Site Management"
+ALIGNMENT = "Alignment"
+ALIGN_MIN_STARS = 2
+ALIGN_MAX_STARS = 9
 SIDEREAL_DEG_S = SIDEREAL_ARCSEC_PER_SECOND / 3600.0
 SLEW_RATES = {
     "SLEW_GUIDE": ("Guide", 0.5 * SIDEREAL_DEG_S),
@@ -86,6 +89,8 @@ class IndiMountDevice:
             "TELESCOPE_TIMED_GUIDE_WE": self._on_timed_guide,
             "TELESCOPE_HOME": self._on_home,
             "GEOGRAPHIC_COORD": self._on_geographic,
+            "ALIGN_STARS": self._on_align_stars,
+            "ALIGN_ACTION": self._on_align_action,
         }
 
     # ------------------------------------------------------------------ definitions
@@ -154,6 +159,14 @@ class IndiMountDevice:
                                   format="%010.6m"),
             "ELEV": NumberElement("Elevation (m)", site.elevation, -200, 10000),
         }))
+        self._add(NumberVector(d, "ALIGN_STARS", "Alignment stars", ALIGNMENT, elements={
+            "STARS": NumberElement("Stars", 3, ALIGN_MIN_STARS, ALIGN_MAX_STARS, 1, "%.0f"),
+        }))
+        self._add(SwitchVector(d, "ALIGN_ACTION", "Alignment", ALIGNMENT, rule="AtMostOne",
+                               elements=_switches(START="Start", ADD="Add star", CLEAR="Clear")))
+        self._add(TextVector(d, "ALIGN_STATUS", "Alignment status", ALIGNMENT, perm="ro",
+                             elements={"STATE": TextElement("State", "idle"),
+                                       "RMS": TextElement("RMS", "-")}))
         self._add(TextVector(d, "TIME_UTC", "UTC", SITE, perm="ro", elements={
             "UTC": TextElement("UTC Time"), "OFFSET": TextElement("UTC Offset", "0"),
         }))
@@ -291,6 +304,25 @@ class IndiMountDevice:
         vector.elements["LONG"].value = longitude % 360
         vector.elements["ELEV"].value = elevation
 
+    def _on_align_stars(self, vector: Vector, values: dict[str, str]) -> None:
+        assert isinstance(vector, NumberVector)
+        count = float(values["STARS"])
+        if count != int(count) or not ALIGN_MIN_STARS <= count <= ALIGN_MAX_STARS:
+            raise ValueError(
+                f"stars must be an integer from {ALIGN_MIN_STARS} to {ALIGN_MAX_STARS}")
+        vector.elements["STARS"].value = count
+
+    def _on_align_action(self, vector: Vector, values: dict[str, str]) -> None:
+        assert isinstance(vector, SwitchVector)
+        chosen = self._turned_on(values)
+        vector.select(None)
+        if chosen == "START":
+            self._mount.align_start(int(self._number("ALIGN_STARS").elements["STARS"].value))
+        elif chosen == "ADD":
+            self._mount.align_add_star()
+        elif chosen == "CLEAR":
+            self._mount.align_clear()
+
     # ------------------------------------------------------------------ outbound
 
     def _refresh(self, status: MountStatus) -> None:
@@ -308,6 +340,17 @@ class IndiMountDevice:
         self._switch("TELESCOPE_PIER_SIDE").select(
             "PIER_EAST" if status.pier_side is PierSide.EAST else "PIER_WEST"
         )
+        alignment = status.alignment
+        align_status = self._properties["ALIGN_STATUS"]
+        assert isinstance(align_status, TextVector)
+        if alignment.active:
+            state = f"{alignment.stars_recorded}/{alignment.stars_expected} stars"
+        else:
+            state = "model active" if alignment.model_active else "idle"
+        align_status.elements["STATE"].value = state
+        align_status.elements["RMS"].value = (
+            "-" if alignment.rms_arcsec is None else f"{alignment.rms_arcsec:.1f} arcsec")
+        align_status.state = "Busy" if alignment.active else "Ok"
         utc = self._properties["TIME_UTC"]
         assert isinstance(utc, TextVector)
         utc.elements["UTC"].value = status.utc.strftime("%Y-%m-%dT%H:%M:%S")
@@ -317,7 +360,7 @@ class IndiMountDevice:
         self._refresh(self._mount.status())
         updates: list[str] = []
         for name in ("EQUATORIAL_EOD_COORD", "TELESCOPE_PARK", "TELESCOPE_TRACK_STATE",
-                     "TELESCOPE_PIER_SIDE"):
+                     "TELESCOPE_PIER_SIDE", "ALIGN_STATUS"):
             vector = self._properties[name]
             signature = f"{vector.state}:{vector.elements!r}"
             changed = signature != self._last_reported.get(name)

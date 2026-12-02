@@ -53,6 +53,24 @@ Volte a montagem à home manualmente (ou com `jog` negativo) ao terminar.
 5. Ao terminar, **estacione** (botão de park no GPIO 21, ou park em qualquer cliente). A posição
    fica gravada e, no próximo boot, é restaurada: não é preciso voltar para a home.
 
+### Alinhamento com várias estrelas
+
+Para aplicar o modelo de apontamento (correção de erros de montagem) em todos os gotos:
+
+1. Inicie uma sessão com N estrelas (2 a 9): LX200 `:A3#` (`:A2#` a `:A9#`); INDI
+   `ALIGN_STARS → STARS` = N e depois `ALIGN_ACTION → START`; Alpaca `PUT action` com
+   `Action=Align.Start` e `Parameters=N`.
+2. Para cada estrela: faça goto, centralize no ocular/câmera (gamepad ou cliente) e registre-a:
+   LX200 `:A+#`; INDI `ALIGN_ACTION → ADD`; Alpaca `Action=Align.AddStar`.
+3. Ao registrar a última estrela o modelo é ajustado e **gravado automaticamente**; acompanhe o
+   progresso e o RMS em `ALIGN_STATUS` (INDI), ex.: `2/3 stars` e `4.2 arcsec`.
+4. Para descartar o modelo e voltar ao apontamento sem correção: LX200 `:AC#`; INDI
+   `ALIGN_ACTION → CLEAR`; Alpaca `Action=Align.Clear`.
+
+No LX200 a resposta é `1` (aceito) ou `0` (recusado, por exemplo número de estrelas inválido ou
+nenhuma sessão ativa). No Alpaca, ação desconhecida retorna o erro 0x40C e número de estrelas
+inválido retorna 0x401; `supportedactions` lista as três ações.
+
 Se a montagem for movida à mão ou desligada sem park (o serviço então inicia sem confiar na
 posição e recusa goto), coloque-a na home e use *Reset at home*
 (INDI `TELESCOPE_HOME → SET`, LX200 `:hF#`) ou faça um sync.

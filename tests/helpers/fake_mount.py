@@ -118,6 +118,15 @@ class FakeMount:
     def destination_side(self, target: EquatorialCoordinate) -> PierSide:
         return PierSide.EAST
 
+    def align_start(self, stars: int) -> None:
+        self._record("align_start", stars)
+
+    def align_add_star(self, target: EquatorialCoordinate | None = None) -> None:
+        self._record("align_add_star", *([target] if target is not None else []))
+
+    def align_clear(self) -> None:
+        self._record("align_clear")
+
     def set_site(self, site: Site) -> None:
         self._record("set_site", site)
         self.site = site

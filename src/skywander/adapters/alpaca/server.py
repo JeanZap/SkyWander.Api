@@ -53,8 +53,10 @@ def build_app(mount: MountService) -> web.Application:
     async def device_put(request: web.Request) -> web.Response:
         form = await request.post()
         params = Parameters({key: str(value) for key, value in form.items()})
-        return _handle(lambda: telescope.put(request.match_info["member"].lower(), params),
-                       params, include_value=False)
+        member = request.match_info["member"].lower()
+        # Only the `action` member returns a value; the other PUT members return none.
+        return _handle(lambda: telescope.put(member, params), params,
+                       include_value=member == "action")
 
     def _handle(action: Any, params: Parameters, include_value: bool) -> web.Response:
         try:
