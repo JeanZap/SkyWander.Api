@@ -547,6 +547,10 @@ class MountService:
     def _set_geometry(self, geometry: GemGeometry) -> None:
         self._limits = LimitPolicy(self._limits.limits, geometry)
         self._tracker = Tracker(self._astrometry, geometry)
+        if self._tracking and self._operation is None and self._target is not None:
+            # the target was anchored through the old geometry: re-anchor it where the
+            # axes point now, or tracking would drive them by the geometry difference
+            self._target = self._current_icrs(self._pointing())
 
     def _install_model(self, model: PointingModel | None) -> None:
         self._set_geometry(replace(self.geometry, model=model))

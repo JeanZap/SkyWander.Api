@@ -275,3 +275,52 @@ def test_reset_at_home_ends_alignment_session(rig: Rig) -> None:
     assert alignment.stars_recorded == 0
     assert not alignment.model_active
     assert rig.model_store.load() == TRUE_TERMS
+
+
+def true_icrs(rig: Rig, mount: TrueMount) -> EquatorialCoordinate:
+    """ICRS coordinate the telescope physically points at."""
+    side = rig.service.status().pier_side
+    return rig.astrometry.observed_to_icrs(mount.pointing(rig, side), rig.clock.utc())
+
+
+def sky_shift_arcsec(a: EquatorialCoordinate, b: EquatorialCoordinate) -> float:
+    dra = (a.ra - b.ra + 180.0) % 360.0 - 180.0
+    return math.hypot(dra * math.cos(math.radians(a.dec)), a.dec - b.dec) * 3600.0
+
+
+def test_fitting_the_model_while_tracking_keeps_the_telescope_still(rig: Rig) -> None:
+    mount = TrueMount(TRUE_TERMS)
+    rig.service.reset_at_home()
+    rig.service.align_start(len(STARS))
+    for ha, dec in STARS:
+        target = rig.sky(ha, dec)
+        goto(rig, target)
+        center_on(rig, target, mount)
+        rig.service.abort()  # the user stops the hand controller: tracking re-anchors here
+        rig.run(2)
+        add_star(rig, mount)
+    assert rig.service.status().alignment.model_active
+    assert rig.service.status().tracking
+
+    before = true_icrs(rig, mount)
+    rig.run(5)
+    assert sky_shift_arcsec(before, true_icrs(rig, mount)) < 2
+
+
+@pytest.mark.parametrize("action", ["clear", "start"])
+def test_removing_the_model_while_tracking_keeps_the_telescope_still(
+    rig: Rig, action: str
+) -> None:
+    mount = TrueMount(TRUE_TERMS)
+    align(rig, mount)
+    goto(rig, rig.sky(*CHECK_STAR))
+    rig.run(2)
+    assert rig.service.status().tracking
+
+    before = true_icrs(rig, mount)
+    if action == "clear":
+        rig.service.align_clear()
+    else:
+        rig.service.align_start(3)
+    rig.run(5)
+    assert sky_shift_arcsec(before, true_icrs(rig, mount)) < 2
