@@ -40,7 +40,10 @@ class MotionController:
 
     def set_velocity(self, velocity: float) -> None:
         self._target_velocity = velocity
-        self._mode = _Mode.VELOCITY
+        if velocity == 0.0 and self.velocity == 0.0:
+            self._mode = _Mode.IDLE
+        else:
+            self._mode = _Mode.VELOCITY
 
     def move_to(self, target: float, max_speed: float) -> None:
         if max_speed <= 0:
@@ -77,7 +80,9 @@ class MotionController:
             self._advance_position_mode(dt)
             return
         self.position += self.velocity * dt
-        if self._mode is _Mode.STOPPING and self.velocity == 0.0:
+        if self.velocity == 0.0 and (
+            self._mode is _Mode.STOPPING or self._target_velocity == 0.0
+        ):
             self._mode = _Mode.IDLE
 
     def _advance_position_mode(self, dt: float) -> None:

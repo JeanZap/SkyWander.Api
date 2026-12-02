@@ -75,3 +75,18 @@ def test_debouncer_ignores_short_glitch() -> None:
     assert debouncer.update(False, 0.040) is False
     assert debouncer.update(True, 0.050) is False
     assert debouncer.update(True, 0.071) is True
+
+
+def test_zero_velocity_settles_to_idle() -> None:
+    controller = MotionController(acceleration=1000, abort_deceleration=8000)
+    controller.set_velocity(100)
+    run(controller, 0.5)
+    controller.set_velocity(0)
+    run(controller, 0.5)
+    assert not controller.is_moving
+
+
+def test_zero_velocity_request_while_idle_stays_idle() -> None:
+    controller = MotionController(acceleration=1000, abort_deceleration=8000)
+    controller.set_velocity(0)
+    assert not controller.is_moving

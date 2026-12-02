@@ -5,10 +5,14 @@ Motion happens in `tick()`, which `run()` calls about ten times a second.
 """
 
 import asyncio
+import contextlib
 import logging
 from dataclasses import dataclass
 
+from skywander.application.goto import Destination, GotoOperation, fixed
+from skywander.application.limits_monitor import LimitsMonitor, meridian_flip_preference
 from skywander.application.motion_rates import direction_to_axis_rates
+from skywander.application.operation import Operation, OperationState
 from skywander.application.status import (
     SIDEREAL_ARCSEC_PER_SECOND,
     AxisId,
@@ -18,24 +22,24 @@ from skywander.application.status import (
     PositionTrust,
     TrackingRate,
 )
-from skywander.application.tracker import Tracker
+from skywander.application.tracker import Tracker, axes_for_target
 from skywander.astro.astrometry import Astrometry, ObservedPosition
 from skywander.astro.clock import Clock
 from skywander.astro.site import Site
 from skywander.config import MountConfig
 from skywander.domain.angles import normalize_360
 from skywander.domain.coordinates import AxisAngles, EquatorialCoordinate, HourAngleCoordinate
-from skywander.domain.errors import NotTrusted, OutsideLimits, Parked
+from skywander.domain.errors import Busy, NotTrusted, OutsideLimits, Parked
 from skywander.domain.geometry import GemGeometry
 from skywander.domain.limits import LimitPolicy
-from skywander.domain.pier import PierSide, PierSideSelector
+from skywander.domain.pier import PierSide, PierSidePreference, PierSideSelector
 from skywander.motion.axis import Axis
 from skywander.persistence.store import StateStore
 
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 0.1
-HOME_TOLERANCE_DEG = 0.01
+POSITION_TOLERANCE_DEG = 0.01
 SETTLED_RATE_DEG_S = 0.001
 
 
@@ -50,6 +54,12 @@ class _Pointing:
 class _GuidePulse:
     direction: GuideDirection
     until: float
+
+
+@dataclass(frozen=True)
+class _GotoPlan:
+    side: PierSide
+    legs: list[Destination]
 
 
 class MountService:
@@ -71,16 +81,23 @@ class MountService:
         self._config = config
         self._selector = PierSideSelector()
         self._tracker = Tracker(astrometry, limits.geometry)
+        self._limits_monitor = LimitsMonitor()
+        self._position_tolerance = max(
+            POSITION_TOLERANCE_DEG, *(1.0 / axis.steps_per_degree for axis in self._axes)
+        )
 
         self._trust = PositionTrust.UNKNOWN
         self._pier_side = PierSide.EAST
         self._parked = False
         self._tracking = False
+        self._first_goto = True
         self._tracking_rate = TrackingRate.SIDEREAL
         self._target: EquatorialCoordinate | None = None
         self._settling = False  # re-anchor the target until manual motion has decelerated
         self._manual_rates = [0.0, 0.0]
         self._guides: dict[bool, _GuidePulse] = {}  # keyed by "is declination"
+        self._operation: Operation | None = None
+        self._on_operation_done: list[tuple[OperationState, str | None]] = []
         self._last_error: str | None = None
         self._last_tick = clock.monotonic()
         self._wake = asyncio.Event()
@@ -109,6 +126,7 @@ class MountService:
 
     @property
     def home_axes(self) -> AxisAngles:
+        """OnStepX default home: pointing at the visible pole, counterweight down."""
         return self._config.home_axes or AxisAngles(90.0, self.geometry.pole)
 
     def _pointing(self) -> _Pointing:
@@ -122,13 +140,15 @@ class MountService:
 
     def _is_at(self, axes: AxisAngles, reference: AxisAngles) -> bool:
         return (
-            abs(axes.axis1 - reference.axis1) < HOME_TOLERANCE_DEG
-            and abs(axes.axis2 - reference.axis2) < HOME_TOLERANCE_DEG
+            abs(axes.axis1 - reference.axis1) <= self._position_tolerance
+            and abs(axes.axis2 - reference.axis2) <= self._position_tolerance
         )
 
     def _state(self) -> MountState:
         if self._parked:
             return MountState.PARKED
+        if self._operation is not None:
+            return self._operation.kind
         return MountState.TRACKING if self._tracking else MountState.IDLE
 
     def status(self) -> MountStatus:
@@ -154,11 +174,15 @@ class MountService:
             sidereal_time=self._astrometry.local_sidereal_time(now),
             at_home=self._is_at(pointing.axes, self.home_axes) and not moving,
             at_park=self._parked,
-            slewing=state is MountState.SLEWING
+            slewing=state in (MountState.SLEWING, MountState.PARKING)
             or (any(self._manual_rates) and moving),
             pulse_guiding=bool(self._guides),
             last_error=self._last_error,
         )
+
+    def destination_side(self, target: EquatorialCoordinate) -> PierSide:
+        """Pier side a goto to `target` would end on (ASCOM DestinationSideOfPier)."""
+        return self._plan_goto(target, self._config.pier_side_preference).side
 
     # ------------------------------------------------------------------ guards
 
@@ -170,15 +194,35 @@ class MountService:
         if self._trust is not PositionTrust.TRUSTED:
             raise NotTrusted()
 
-    def _require_idle(self, activity: str) -> None:
-        del activity
+    def _require_no_operation(self, activity: str) -> None:
+        if self._operation is not None:
+            raise Busy(f"cannot {activity} during {self._operation.kind.value}")
 
-    # ------------------------------------------------------------------ commands
+    # ------------------------------------------------------------------ position
+
+    def reset_at_home(self) -> None:
+        """Declare that the mount sits at the home position now (OnStepX "reset at home")."""
+        self._require_unparked()
+        self._require_no_operation("reset at home")
+        self._stop_all_motion()
+        self._tracking = False
+        self._target = None
+        self._set_axes(self.home_axes)
+        self._trust = PositionTrust.TRUSTED
+        self._first_goto = True
+        self._last_error = None
+        log.info("reset at home %s", self.home_axes)
+
+    def _set_axes(self, axes: AxisAngles) -> None:
+        self._axes[0].set_angle(axes.axis1)
+        self._axes[1].set_angle(axes.axis2)
+        self._pier_side = self.geometry.from_axes(axes, last_side=self._pier_side)[1]
+        self._limits_monitor.reset()
 
     def sync(self, target: EquatorialCoordinate) -> None:
         """Declare that the mount points at `target` (ICRS). Establishes position trust."""
         self._require_unparked()
-        self._require_idle("sync")
+        self._require_no_operation("sync")
         if abs(target.dec) > self._config.sync_pole_limit:
             raise OutsideLimits("sync too close to the celestial pole")
         pointing = self._pointing()
@@ -195,9 +239,7 @@ class MountService:
             target_ha=position.ha,
             allow_closer_side=False,
         )
-        axes = reachable[side]
-        self._axes[0].set_angle(axes.axis1)
-        self._axes[1].set_angle(axes.axis2)
+        self._set_axes(reachable[side])
         self._pier_side = side
         self._trust = PositionTrust.TRUSTED
         self._last_error = None
@@ -209,6 +251,90 @@ class MountService:
 
     def sync_jnow(self, target: EquatorialCoordinate) -> None:
         self.sync(self._astrometry.jnow_to_icrs(target, self._clock.utc()))
+
+    # ------------------------------------------------------------------ goto
+
+    def _plan_goto(
+        self, target: EquatorialCoordinate, preference: PierSidePreference
+    ) -> _GotoPlan:
+        pointing = self._pointing()
+        now = self._clock.utc()
+        observed = self._astrometry.icrs_to_observed(target, now)
+        position = HourAngleCoordinate(observed.ha, observed.dec)
+        reachable = self._limits.reachable_axes(position, pointing.axes.axis1)
+        side = self._selector.select(
+            reachable,
+            pointing.axes,
+            pointing.side,
+            preference,
+            at_home=self._is_at(pointing.axes, self.home_axes),
+            target_ha=position.ha,
+        )
+        reference = [reachable[side].axis1]
+
+        def moving_target() -> AxisAngles:
+            axes = axes_for_target(
+                self._astrometry, self.geometry, target, side, self._clock.utc(), reference[0]
+            )
+            reference[0] = axes.axis1
+            return axes
+
+        legs: list[Destination] = [moving_target]
+        if side is not pointing.side and self._config.meridian_flip_waypoint:
+            legs.insert(0, fixed(self.home_axes))
+        return _GotoPlan(side, legs)
+
+    def goto(
+        self, target: EquatorialCoordinate, preference: PierSidePreference | None = None
+    ) -> None:
+        """Slew to `target` (ICRS) and track it."""
+        self._require_unparked()
+        self._require_trusted()
+        if self._operation is not None:
+            self._operation.abort()  # OnStepX: a goto request during a goto aborts it
+            raise Busy("goto requested while slewing; current slew aborted")
+        plan = self._plan_goto(target, preference or self._config.pier_side_preference)
+        self._manual_rates = [0.0, 0.0]
+        self._guides.clear()
+        if self._first_goto:
+            self._tracking = True
+            self._first_goto = False
+        self._target = target if self._tracking else None
+        self._last_error = None
+        self._start(
+            GotoOperation(
+                self._axes, plan.legs, self._config.goto_rate_deg_s,
+                self._config.goto_settle_seconds,
+            )
+        )
+        log.info("goto RA %.4f Dec %.4f, %s side", target.ra, target.dec, plan.side.value)
+
+    def goto_jnow(self, target: EquatorialCoordinate) -> None:
+        self.goto(self._astrometry.jnow_to_icrs(target, self._clock.utc()))
+
+    def goto_home(self) -> None:
+        self._require_unparked()
+        self._require_trusted()
+        self._require_no_operation("go home")
+        self._stop_all_motion()
+        self._tracking = False
+        self._target = None
+        self._start(self._axes_goto(self.home_axes))
+
+    def _axes_goto(self, axes: AxisAngles, kind: MountState = MountState.SLEWING) -> GotoOperation:
+        legs: list[Destination] = [fixed(axes)]
+        side = self.geometry.from_axes(axes, last_side=self._pier_side)[1]
+        if side is not self._pointing().side and self._config.meridian_flip_waypoint:
+            legs.insert(0, fixed(self.home_axes))
+        return GotoOperation(
+            self._axes, legs, self._config.goto_rate_deg_s, settle_seconds=0.0, kind=kind
+        )
+
+    def _start(self, operation: Operation) -> None:
+        self._operation = operation
+        self._wake.set()
+
+    # ------------------------------------------------------------------ tracking and motion
 
     def set_tracking(self, enabled: bool) -> None:
         if enabled:
@@ -226,6 +352,8 @@ class MountService:
     def move_axis(self, axis: AxisId, rate_deg_s: float) -> None:
         """Move one axis at `rate_deg_s` on top of tracking; 0 stops it."""
         self._require_unparked()
+        if rate_deg_s:
+            self._require_no_operation("move")
         if abs(rate_deg_s) > self.max_rate_deg_s:
             raise OutsideLimits(f"rate above {self.max_rate_deg_s} deg/s")
         self._manual_rates[axis.value - 1] = rate_deg_s
@@ -239,6 +367,7 @@ class MountService:
 
     def pulse_guide(self, direction: GuideDirection, duration_ms: int) -> None:
         self._require_unparked()
+        self._require_no_operation("pulse guide")
         if duration_ms <= 0:
             return
         until = self._clock.monotonic() + duration_ms / 1000.0
@@ -248,11 +377,18 @@ class MountService:
 
     def abort(self) -> None:
         """Stop every commanded motion. Tracking keeps its state (ASCOM AbortSlew)."""
+        if self._operation is not None:
+            self._operation.abort()
         self._manual_rates = [0.0, 0.0]
         self._guides.clear()
-        if self._tracking:
-            self._target = None  # re-anchored on the next tick
+        self._settling = True
         self._apply_rates()
+
+    def _stop_all_motion(self) -> None:
+        self._manual_rates = [0.0, 0.0]
+        self._guides.clear()
+        for axis in self._axes:
+            axis.stop()
 
     def set_site(self, site: Site) -> None:
         self._astrometry.set_site(site)
@@ -274,7 +410,7 @@ class MountService:
         return rate1, rate2
 
     def _apply_rates(self) -> None:
-        if self._parked:
+        if self._parked or self._operation is not None:
             return
         pointing = self._pointing()
         offset1, offset2 = self._offset_rates(pointing.side)
@@ -303,12 +439,54 @@ class MountService:
                 normalize_360(self._target.ra + drift * elapsed / 3600.0), self._target.dec
             )
 
+    def _advance_operation(self, now: float) -> None:
+        assert self._operation is not None
+        result = self._operation.tick(now)
+        if not result.finished:
+            return
+        operation, self._operation = self._operation, None
+        if result is OperationState.FAILED:
+            self._last_error = operation.error
+            log.warning("%s failed: %s", operation.kind.value, operation.error)
+        if result is not OperationState.DONE:
+            self._settling = True  # resume tracking wherever the mount stopped
+        self._finish_operation(operation, result)
+
+    def _finish_operation(self, operation: Operation, result: OperationState) -> None:
+        """Hook for operations with follow-up work (park)."""
+        del operation, result
+
+    def _watch_limits(self) -> None:
+        pointing = self._pointing()
+        violations = self._limits.violations(pointing.position, pointing.side, pointing.axes)
+        fresh = self._limits_monitor.newly_violated(violations)
+        if not fresh:
+            return
+        flip = meridian_flip_preference(fresh, pointing.side)
+        if flip is not None and self._config.auto_meridian_flip and self._tracking:
+            log.info("automatic meridian flip")
+            try:
+                self.goto(self._current_icrs(pointing), flip)
+                return
+            except Exception as error:
+                log.warning("automatic meridian flip refused: %s", error)
+        violation = sorted(fresh, key=lambda v: v.name)[0]
+        log.warning("limit reached: %s", violation.value)
+        self._last_error = violation.value
+        self._tracking = False
+        self._target = None
+        self._stop_all_motion()
+
     def tick(self) -> None:
         now = self._clock.monotonic()
         elapsed, self._last_tick = now - self._last_tick, now
         self._expire_guides(now)
         self._drift_target(elapsed)
-        self._apply_rates()
+        if self._operation is not None:
+            self._advance_operation(now)
+        if self._operation is None and not self._parked:
+            self._watch_limits()
+            self._apply_rates()
 
     def _seconds_to_next_event(self) -> float:
         now = self._clock.monotonic()
@@ -320,7 +498,5 @@ class MountService:
         while True:
             self.tick()
             self._wake.clear()
-            try:
+            with contextlib.suppress(TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), self._seconds_to_next_event())
-            except TimeoutError:
-                pass

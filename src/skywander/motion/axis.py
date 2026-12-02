@@ -83,6 +83,8 @@ class Axis:
         target = degrees * self.steps_per_degree
         travel = math.copysign(1.0, target - self._update_backlash())
         motor_target = (target + travel * self._half_backlash) * self._direction
+        if not self._driver.is_moving and abs(motor_target - self._driver.position) < 0.5:
+            return  # already there: do not wake the driver for a sub-step move
         max_speed = min(speed or self.max_rate, self.max_rate) * self.steps_per_degree
         self._driver.move_to(motor_target, max_speed)
 
