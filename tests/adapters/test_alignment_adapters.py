@@ -223,5 +223,19 @@ async def test_alpaca_refusal_is_error(client_and_mount) -> None:  # type: ignor
     client, mount = client_and_mount
     mount.fail_with = InvalidRequest("no session")
     body = await do_action(client, "Align.AddStar")
-    assert body["ErrorNumber"] != 0
+    assert body["ErrorNumber"] == 0x40B  # InvalidOperation
     assert "no session" in body["ErrorMessage"]
+
+
+@pytest.mark.parametrize(
+    ("name", "parameters", "call"),
+    [("align.start", "3", "align_start"), ("ALIGN.ADDSTAR", "", "align_add_star"),
+     ("align.clear", "", "align_clear")],
+)
+async def test_alpaca_action_names_are_case_insensitive(  # type: ignore[no-untyped-def]
+    client_and_mount, name: str, parameters: str, call: str
+) -> None:
+    client, mount = client_and_mount
+    body = await do_action(client, name, parameters)
+    assert body["ErrorNumber"] == 0
+    assert mount.names() == [call]

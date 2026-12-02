@@ -8,7 +8,14 @@ from skywander.application.service import MountService
 from skywander.application.status import AxisId, GuideDirection, TrackingRate
 from skywander.astro.site import Site
 from skywander.domain.coordinates import EquatorialCoordinate
-from skywander.domain.errors import Busy, MountError, NotTrusted, OutsideLimits, Parked
+from skywander.domain.errors import (
+    Busy,
+    InvalidRequest,
+    MountError,
+    NotTrusted,
+    OutsideLimits,
+    Parked,
+)
 from skywander.domain.pier import PierSide
 
 NOT_IMPLEMENTED = 0x400
@@ -249,18 +256,24 @@ class AlpacaTelescope:
         self._target_dec = value
 
     def _action(self, params: Parameters) -> str:
-        name = params.text("Action")
-        if name == "Align.Start":
-            stars = params.integer("Parameters")
-            if not 2 <= stars <= 9:
-                raise AlpacaError(INVALID_VALUE, "Parameters must be between 2 and 9 stars")
-            self._mount.align_start(stars)
-        elif name == "Align.AddStar":
-            self._mount.align_add_star()
-        elif name == "Align.Clear":
-            self._mount.align_clear()
-        else:
-            raise AlpacaError(ACTION_NOT_IMPLEMENTED, f"action {name} not implemented")
+        name = params.text("Action").lower()
+        try:
+            if name == "align.start":
+                stars = params.integer("Parameters")
+                if not 2 <= stars <= 9:
+                    raise AlpacaError(INVALID_VALUE, "Parameters must be between 2 and 9 stars")
+                self._mount.align_start(stars)
+            elif name == "align.addstar":
+                self._mount.align_add_star()
+            elif name == "align.clear":
+                self._mount.align_clear()
+            else:
+                raise AlpacaError(
+                    ACTION_NOT_IMPLEMENTED, f"action {params.text('Action')} not implemented"
+                )
+        except InvalidRequest as error:
+            # the alignment refusals (no session, failed fit) depend on the mount's state
+            raise AlpacaError(INVALID_OPERATION, str(error)) from None
         return "ok"
 
     def _axis_rates(self, params: Parameters) -> list[dict[str, float]]:
