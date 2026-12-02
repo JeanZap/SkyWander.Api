@@ -1,2 +1,11 @@
-__pycache__
-.env.development.local
+__pycache__/
+*.pyc
+.env
+.env.*
+.venv/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+state.json
+.superpowers/

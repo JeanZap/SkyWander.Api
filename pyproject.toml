@@ -1,0 +1,48 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "skywander"
+version = "2.0.0"
+description = "German equatorial mount controller with Stellarium, LX200, INDI and ASCOM Alpaca frontends"
+readme = "readme.md"
+requires-python = ">=3.11"
+dependencies = [
+    "pyerfa>=2.0",
+    "numpy>=1.24",
+    "aiohttp>=3.9",
+]
+
+[project.optional-dependencies]
+pi = ["lgpio>=0.2"]
+gamepad = ["evdev>=1.6"]
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "ruff>=0.5", "mypy>=1.10"]
+
+[project.scripts]
+skywander = "skywander.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/skywander"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+mypy_path = "src"
+packages = ["skywander"]
+
+[[tool.mypy.overrides]]
+module = ["erfa.*", "lgpio.*", "evdev.*"]
+ignore_missing_imports = true
