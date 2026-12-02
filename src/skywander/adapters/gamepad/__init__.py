@@ -6,7 +6,7 @@ import logging
 from collections.abc import Mapping
 from typing import Any
 
-from skywander.adapters.gamepad.controller import GamepadController
+from skywander.adapters.gamepad.controller import GamepadController, StickAxis
 from skywander.application.service import MountService
 
 log = logging.getLogger(__name__)
@@ -78,7 +78,7 @@ class GamepadFrontend:
     @staticmethod
     async def _read(evdev: Any, device: Any, controller: GamepadController) -> None:
         codes = evdev.ecodes
-        axis_names = {codes.ABS_X: "x", codes.ABS_Y: "y"}
+        axis_names: dict[int, StickAxis] = {codes.ABS_X: "x", codes.ABS_Y: "y"}
         infos = {code: device.absinfo(code) for code in axis_names}
         async for event in device.async_read_loop():
             if event.type == codes.EV_ABS and event.code in axis_names:

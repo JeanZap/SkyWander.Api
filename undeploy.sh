@@ -1,40 +1,33 @@
 #!/usr/bin/env bash
+# Remove o serviço do SkyWander. Configuração e estado ficam, a menos que use --purge.
+# Uso: sudo bash undeploy.sh [--purge]
 set -euo pipefail
 
-SERVICE_NAME="${SERVICE_NAME:-skywander-api}"
+SERVICE_NAME="${SERVICE_NAME:-skywander}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="${APP_DIR:-$SCRIPT_DIR}"
-REMOVE_VENV="${REMOVE_VENV:-false}"
+PURGE=false
+[[ "${1:-}" == "--purge" ]] && PURGE=true
 
 if [[ "$(id -u)" -ne 0 ]]; then
-  echo "Execute com sudo: sudo bash undeploy.sh"
+  echo "Execute com sudo: sudo bash undeploy.sh [--purge]"
   exit 1
 fi
 
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
 
-echo "==> Parando e desabilitando servico ${SERVICE_NAME}"
+echo "==> Parando e desabilitando ${SERVICE_NAME}"
 if systemctl list-unit-files | grep -q "^${SERVICE_NAME}\.service"; then
   systemctl disable --now "${SERVICE_NAME}" || true
 fi
-
-if [[ -f "$SERVICE_FILE" ]]; then
-  echo "==> Removendo arquivo do servico: $SERVICE_FILE"
-  rm -f "$SERVICE_FILE"
-fi
-
-echo "==> Recarregando systemd"
+rm -f "$SERVICE_FILE" "/etc/polkit-1/rules.d/50-skywander-poweroff.rules"
 systemctl daemon-reload
 
-if [[ -f "$APP_DIR/wsgi.py" ]]; then
-  echo "==> Removendo wsgi.py gerado no deploy"
-  rm -f "$APP_DIR/wsgi.py"
-fi
-
-if [[ "${REMOVE_VENV}" == "true" && -d "$APP_DIR/.venv" ]]; then
-  echo "==> Removendo virtualenv em $APP_DIR/.venv"
-  rm -rf "$APP_DIR/.venv"
+if [[ "$PURGE" == "true" ]]; then
+  echo "==> Removendo venv, configuracao e estado"
+  rm -rf "$APP_DIR/.venv" /etc/skywander /var/lib/skywander
+else
+  echo "Configuracao (/etc/skywander) e estado (/var/lib/skywander) mantidos. Use --purge para remover."
 fi
 
 echo "==> Undeploy concluido"
-echo "Dica: para remover o venv tambem, use REMOVE_VENV=true."

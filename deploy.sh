@@ -1,15 +1,13 @@
 #!/usr/bin/env bash
+# Instala o SkyWander como serviço systemd no Raspberry Pi.
+# Uso: sudo bash deploy.sh
 set -euo pipefail
 
-SERVICE_NAME="${SERVICE_NAME:-skywander-api}"
-PORT="${PORT:-5000}"
+SERVICE_NAME="${SERVICE_NAME:-skywander}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 APP_DIR="${APP_DIR:-$SCRIPT_DIR}"
-
-if [[ ! -f "$APP_DIR/main.py" ]]; then
-  echo "Erro: main.py nao encontrado em APP_DIR=$APP_DIR"
-  exit 1
-fi
+CONFIG_DIR="/etc/skywander"
+STATE_DIR="/var/lib/skywander"
 
 if [[ "$(id -u)" -ne 0 ]]; then
   echo "Execute com sudo: sudo bash deploy.sh"
@@ -22,56 +20,65 @@ if ! id -u "$APP_USER" >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "==> Instalando dependencias do sistema"
-apt update
-apt install -y python3-venv python3-pip python3-dev build-essential
+echo "==> Dependencias do sistema"
+apt-get update
+apt-get install -y python3-venv python3-dev build-essential swig liblgpio-dev
 
-echo "==> Criando/atualizando virtualenv"
+echo "==> Grupos de acesso ao hardware (gpio, input para o gamepad)"
+for group in gpio input; do
+  getent group "$group" >/dev/null && usermod -aG "$group" "$APP_USER"
+done
+
+echo "==> Virtualenv e pacote"
 if [[ ! -d "$APP_DIR/.venv" ]]; then
   sudo -u "$APP_USER" python3 -m venv "$APP_DIR/.venv"
 fi
+sudo -u "$APP_USER" "$APP_DIR/.venv/bin/python" -m pip install --upgrade pip
+sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install "$APP_DIR[pi,gamepad]"
 
-echo "==> Instalando dependencias Python"
-sudo -u "$APP_USER" "$APP_DIR/.venv/bin/python" -m pip install --upgrade pip setuptools wheel
-sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install -r "$APP_DIR/requirements.txt"
-sudo -u "$APP_USER" "$APP_DIR/.venv/bin/pip" install gunicorn
-
-echo "==> Gerando wsgi.py"
-cat > "$APP_DIR/wsgi.py" <<'PY'
-from main import app
-PY
-chown "$APP_USER":"$APP_USER" "$APP_DIR/wsgi.py"
-
-if [[ ! -f "$APP_DIR/.env" ]]; then
-  echo "Aviso: arquivo .env nao encontrado em $APP_DIR/.env"
-  echo "Crie-o antes de usar os GPIOs."
+echo "==> Configuracao e estado"
+install -d -m 755 "$CONFIG_DIR"
+if [[ ! -f "$CONFIG_DIR/config.toml" ]]; then
+  install -m 644 "$APP_DIR/config.example.toml" "$CONFIG_DIR/config.toml"
+  echo "Criado $CONFIG_DIR/config.toml a partir do exemplo: revise pinos e site."
 fi
+install -d -m 755 -o "$APP_USER" -g "$APP_USER" "$STATE_DIR"
+
+echo "==> Permissao para desligar pelo botao de park (systemctl poweroff)"
+cat > "/etc/polkit-1/rules.d/50-skywander-poweroff.rules" <<EOF
+polkit.addRule(function(action, subject) {
+  if (action.id == "org.freedesktop.login1.power-off" && subject.user == "${APP_USER}") {
+    return polkit.Result.YES;
+  }
+});
+EOF
 
 SERVICE_FILE="/etc/systemd/system/${SERVICE_NAME}.service"
-echo "==> Criando servico systemd em $SERVICE_FILE"
+echo "==> Servico systemd em $SERVICE_FILE"
 cat > "$SERVICE_FILE" <<EOF
 [Unit]
-Description=SkyWander API
-After=network.target
+Description=SkyWander mount controller
+After=network-online.target time-sync.target
+Wants=network-online.target
 
 [Service]
 User=${APP_USER}
 WorkingDirectory=${APP_DIR}
-EnvironmentFile=${APP_DIR}/.env
 Environment=PYTHONUNBUFFERED=1
-ExecStart=${APP_DIR}/.venv/bin/gunicorn --bind 0.0.0.0:${PORT} --workers 1 --threads 4 wsgi:app
-Restart=always
+ExecStart=${APP_DIR}/.venv/bin/python -m skywander run --config ${CONFIG_DIR}/config.toml
+# prioridade de tempo real para a thread que gera os passos
+AmbientCapabilities=CAP_SYS_NICE
+LimitRTPRIO=99
+Restart=on-failure
 RestartSec=3
 
 [Install]
 WantedBy=multi-user.target
 EOF
 
-echo "==> Ativando servico"
 systemctl daemon-reload
-systemctl enable --now "${SERVICE_NAME}"
+systemctl enable "${SERVICE_NAME}"
 systemctl restart "${SERVICE_NAME}"
 
 echo "==> Deploy concluido"
-echo "Status do servico:"
 systemctl --no-pager --full status "${SERVICE_NAME}" || true

@@ -44,7 +44,7 @@ def _run(config: AppConfig) -> int:
 
 def _jog(config: AppConfig, axis_name: str, degrees: float) -> int:
     axes, drivers = build_axes(config, SystemClock())
-    axis = axes[AXIS_NAMES.index(axis_name)]  # type: ignore[arg-type]
+    axis = axes[AXIS_NAMES.index(axis_name)]
     try:
         axis.set_angle(0.0)
         axis.move_to(degrees)
