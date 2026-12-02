@@ -26,7 +26,7 @@ from skywander.application.tracker import Tracker, axes_for_target
 from skywander.astro.astrometry import Astrometry, ObservedPosition
 from skywander.astro.clock import Clock
 from skywander.astro.site import Site
-from skywander.config import MountConfig
+from skywander.config import MountConfig, StartupMode
 from skywander.domain.angles import normalize_360
 from skywander.domain.coordinates import AxisAngles, EquatorialCoordinate, HourAngleCoordinate
 from skywander.domain.errors import Busy, NotTrusted, OutsideLimits, Parked
@@ -34,7 +34,7 @@ from skywander.domain.geometry import GemGeometry
 from skywander.domain.limits import LimitPolicy
 from skywander.domain.pier import PierSide, PierSidePreference, PierSideSelector
 from skywander.motion.axis import Axis
-from skywander.persistence.store import StateStore
+from skywander.persistence.store import MountSnapshot, StateStore
 
 log = logging.getLogger(__name__)
 
@@ -99,6 +99,7 @@ class MountService:
         self._operation: Operation | None = None
         self._on_operation_done: list[tuple[OperationState, str | None]] = []
         self._last_error: str | None = None
+        self._park_axes: AxisAngles | None = None
         self._last_tick = clock.monotonic()
         self._wake = asyncio.Event()
 
@@ -312,6 +313,67 @@ class MountService:
     def goto_jnow(self, target: EquatorialCoordinate) -> None:
         self.goto(self._astrometry.jnow_to_icrs(target, self._clock.utc()))
 
+    # ------------------------------------------------------------------ startup and park
+
+    @property
+    def park_axes(self) -> AxisAngles:
+        return self._park_axes or self.home_axes
+
+    def startup(self, mode: StartupMode) -> None:
+        """Establish the position at boot: restored park, else assumed home (OnStepX)."""
+        snapshot = self._store.load()
+        if snapshot is not None:
+            self._park_axes = snapshot.park_axes
+        if snapshot is not None and snapshot.parked:
+            self._set_axes(snapshot.axes)
+            self._pier_side = snapshot.pier_side
+            self._trust = PositionTrust.TRUSTED
+            self._parked = True
+            log.info("restored parked position %s", snapshot.axes)
+        elif mode is StartupMode.ASSUME_HOME:
+            self.reset_at_home()
+        else:
+            log.info("position unknown: sync or reset at home before goto")
+
+    def _save(self, parked: bool) -> None:
+        pointing = self._pointing()
+        self._store.save(
+            MountSnapshot(
+                axes=pointing.axes,
+                pier_side=pointing.side,
+                parked=parked,
+                park_axes=self._park_axes,
+                park_side=None
+                if self._park_axes is None
+                else self.geometry.from_axes(self._park_axes, last_side=None)[1],
+            )
+        )
+
+    def set_park(self) -> None:
+        """Use the current axis position as the park position."""
+        self._require_unparked()
+        self._require_trusted()
+        self._require_no_operation("set park")
+        self._park_axes = self._pointing().axes
+        self._save(parked=False)
+
+    def park(self) -> None:
+        self._require_trusted()
+        if self._parked:
+            return
+        self._require_no_operation("park")
+        self._stop_all_motion()
+        self._tracking = False
+        self._target = None
+        self._start(self._axes_goto(self.park_axes, kind=MountState.PARKING))
+
+    def unpark(self) -> None:
+        if not self._parked:
+            return
+        self._parked = False
+        self._last_error = None
+        self._save(parked=False)
+
     def goto_home(self) -> None:
         self._require_unparked()
         self._require_trusted()
@@ -453,8 +515,12 @@ class MountService:
         self._finish_operation(operation, result)
 
     def _finish_operation(self, operation: Operation, result: OperationState) -> None:
-        """Hook for operations with follow-up work (park)."""
-        del operation, result
+        if operation.kind is MountState.PARKING and result is OperationState.DONE:
+            for axis in self._axes:
+                axis.set_rate(0.0)
+            self._parked = True
+            self._save(parked=True)
+            log.info("parked")
 
     def _watch_limits(self) -> None:
         pointing = self._pointing()
