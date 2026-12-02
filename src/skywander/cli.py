@@ -1,8 +1,8 @@
 """Command line: `skywander run` and hardware diagnostics."""
 
 import argparse
-import contextlib
 import asyncio
+import contextlib
 import logging
 import sys
 import time
