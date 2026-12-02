@@ -125,5 +125,62 @@ def test_out_of_bounds_coefficient_is_rejected() -> None:
     # A 1 degree tube flex is far beyond OnStepX's 256" bound.
     huge = PointingModel(ModelTerms(tf=3600), LATITUDE)
     stars = make_stars(huge, SIX)
-    with pytest.raises(InvalidRequest):
+    with pytest.raises(InvalidRequest, match=r'term TF = .* exceeds 256"'):
         fit_model(stars, LATITUDE)
+
+
+# Golden values hand-computed from OnStepX Align.hs.cpp `mountToObservedPlace` (GEM): each
+# term is 3600" = 1 degree, so the correction in degrees is the trig factor alone. With p = +1
+# EAST / -1 WEST and mount (ha, dec) = (30, 60):
+#   a2 += ID * -p; observed = (a1 - (c1 + PDh + DOh + TFh), a2 - (c2 + DFd + TFd)) with
+#   c1 = -PZ cos a1 tan a2 + PA sin a1 tan a2, c2 = PZ sin a1 + PA cos a1, DOh = DO / cos a2 * p,
+#   PDh = -PD tan a2 * p, DFd = -DF (cos lat cos a1 + sin lat tan a2),
+#   TFh = TF cos lat sin a1 / cos a2, TFd = TF (cos lat cos a1 sin a2 - sin lat cos a2).
+GOLDEN_HA, GOLDEN_DEC = 30.0, 60.0
+_S1, _C1 = math.sin(math.radians(30.0)), math.cos(math.radians(30.0))
+_S2, _C2 = math.sin(math.radians(60.0)), math.cos(math.radians(60.0))
+_T2 = _S2 / _C2
+
+
+def _golden(name: str, p: float, lat: float) -> tuple[float, float]:
+    """Expected (dha, ddec) in degrees for a 1 degree term `name`."""
+    sl, cl = math.sin(math.radians(lat)), math.cos(math.radians(lat))
+    return {
+        "id": (0.0, 1.0 * -p),
+        "pz": (-(-1.0 * _C1 * _T2), -(1.0 * _S1)),
+        "pa": (-(1.0 * _S1 * _T2), -(1.0 * _C1)),
+        "do": (-(1.0 / _C2 * p), 0.0),
+        "pd": (-(-1.0 * _T2 * p), 0.0),
+        "df": (0.0, -(-1.0 * (cl * _C1 + sl * _T2))),
+        "tf": (-(1.0 * cl * _S1 / _C2), -(1.0 * (cl * _C1 * _S2 - sl * _C2))),
+    }[name]
+
+
+@pytest.mark.parametrize("latitude", [LATITUDE, 45.0])
+@pytest.mark.parametrize(("side", "p"), [(PierSide.EAST, 1.0), (PierSide.WEST, -1.0)])
+@pytest.mark.parametrize("name", ["id", "pz", "pa", "do", "pd", "df", "tf"])
+def test_forward_matches_onstepx_formulas(
+    name: str, side: PierSide, p: float, latitude: float
+) -> None:
+    model = PointingModel(ModelTerms(**{name: 3600.0}), latitude)
+    observed = model.mount_to_observed(HourAngleCoordinate(GOLDEN_HA, GOLDEN_DEC), side)
+    dha, ddec = _golden(name, p, latitude)
+    assert observed.ha == pytest.approx(GOLDEN_HA + dha, abs=1e-9)
+    assert observed.dec == pytest.approx(GOLDEN_DEC + ddec, abs=1e-9)
+
+
+def test_cone_term_sign_by_pier_side() -> None:
+    # DO = 3600" at dec 60: 1 deg / cos 60 = 2 deg, subtracted on EAST, added on WEST.
+    model = PointingModel(ModelTerms(do=3600), LATITUDE)
+    east = model.mount_to_observed(HourAngleCoordinate(30.0, 60.0), PierSide.EAST)
+    west = model.mount_to_observed(HourAngleCoordinate(30.0, 60.0), PierSide.WEST)
+    assert east.ha == pytest.approx(30.0 - 2.0, abs=1e-9)
+    assert west.ha == pytest.approx(30.0 + 2.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(("ha", "ih", "expected"), [(179.5, 3600, -179.5), (-179.5, -3600, 179.5)])
+def test_forward_wraps_hour_angle(ha: float, ih: float, expected: float) -> None:
+    model = PointingModel(ModelTerms(ih=ih), LATITUDE)
+    observed = model.mount_to_observed(HourAngleCoordinate(ha, 20.0), PierSide.EAST)
+    assert observed.ha == pytest.approx(expected, abs=1e-9)
+    assert -180.0 < observed.ha <= 180.0

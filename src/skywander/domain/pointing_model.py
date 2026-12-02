@@ -115,11 +115,14 @@ class PointingModel:
             d1, d2 = self._correction(a1, a2, p)
             if math.isfinite(d1) and math.isfinite(d2):
                 a1, a2 = a1 - d1, a2 - d2
-        return HourAngleCoordinate(math.degrees(a1), math.degrees(_clamp_dec(a2)))
+        # OnStepX wraps the GEM hour angle into +-180 degrees.
+        ha = normalize_180(math.degrees(a1))
+        return HourAngleCoordinate(ha, math.degrees(_clamp_dec(a2)))
 
     def observed_to_mount(
         self, position: HourAngleCoordinate, side: PierSide
     ) -> HourAngleCoordinate:
+        """Mount dec may exceed +-90 degrees after the index offsets, as in OnStepX."""
         if self.is_identity:
             return position
         p = _side_sign(side)
