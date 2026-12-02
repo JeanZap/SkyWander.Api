@@ -307,7 +307,8 @@ class IndiMountDevice:
     def _on_align_stars(self, vector: Vector, values: dict[str, str]) -> None:
         assert isinstance(vector, NumberVector)
         count = float(values["STARS"])
-        if count != int(count) or not ALIGN_MIN_STARS <= count <= ALIGN_MAX_STARS:
+        # range first: it also refuses nan and inf, which int() cannot convert
+        if not ALIGN_MIN_STARS <= count <= ALIGN_MAX_STARS or count != int(count):
             raise ValueError(
                 f"stars must be an integer from {ALIGN_MIN_STARS} to {ALIGN_MAX_STARS}")
         vector.elements["STARS"].value = count

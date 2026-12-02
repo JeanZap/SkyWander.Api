@@ -71,7 +71,7 @@ def action(**elements: str) -> str:
     return f'<newSwitchVector device="{DEVICE}" name="ALIGN_ACTION">{ones}</newSwitchVector>'
 
 
-def stars(value: float) -> str:
+def stars(value: float | str) -> str:
     return (f'<newNumberVector device="{DEVICE}" name="ALIGN_STARS">'
             f'<oneNumber name="STARS">{value}</oneNumber></newNumberVector>')
 
@@ -130,6 +130,14 @@ def test_indi_refusal_is_alert() -> None:
 def test_indi_bad_star_count_is_alert_and_not_stored() -> None:
     dev, mount = indi()
     assert send(dev, stars(12))[0].get("state") == "Alert"
+    send(dev, action(START="On"))
+    assert mount.calls == [("align_start", (3,))]
+
+
+@pytest.mark.parametrize("value", ["inf", "-inf", "nan", "1e400"])
+def test_indi_non_finite_star_count_is_alert(value: str) -> None:
+    dev, mount = indi()
+    assert send(dev, stars(value))[0].get("state") == "Alert"
     send(dev, action(START="On"))
     assert mount.calls == [("align_start", (3,))]
 
