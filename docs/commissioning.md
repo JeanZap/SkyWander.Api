@@ -28,7 +28,7 @@ skywander diag jog ra 10 --config /etc/skywander/config.toml
 ```
 
 Um movimento **positivo** do eixo 1 aumenta o ângulo horário: a montagem gira como o céu,
-para **oeste** (no sul, olhando para o polo sul, isso é girar no sentido anti-horário).
+para **oeste**, acompanhando as estrelas.
 Se girou para o outro lado, ajuste `reversed = true` em `[axes.ra]` e repita.
 
 ```bash
@@ -53,7 +53,8 @@ Volte a montagem à home manualmente (ou com `jog` negativo) ao terminar.
 5. Ao terminar, **estacione** (botão de park no GPIO 21, ou park em qualquer cliente). A posição
    fica gravada e, no próximo boot, é restaurada: não é preciso voltar para a home.
 
-Se a montagem for movida à mão ou desligada sem park, coloque-a na home e use *Reset at home*
+Se a montagem for movida à mão ou desligada sem park (o serviço então inicia sem confiar na
+posição e recusa goto), coloque-a na home e use *Reset at home*
 (INDI `TELESCOPE_HOME → SET`, LX200 `:hF#`) ou faça um sync.
 
 ## 4. Conferências rápidas

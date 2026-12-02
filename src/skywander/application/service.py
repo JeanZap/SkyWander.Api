@@ -29,7 +29,7 @@ from skywander.astro.site import Site
 from skywander.config import MountConfig, StartupMode
 from skywander.domain.angles import normalize_360
 from skywander.domain.coordinates import AxisAngles, EquatorialCoordinate, HourAngleCoordinate
-from skywander.domain.errors import Busy, NotTrusted, OutsideLimits, Parked
+from skywander.domain.errors import Busy, InvalidRequest, NotTrusted, OutsideLimits, Parked
 from skywander.domain.geometry import GemGeometry
 from skywander.domain.limits import LimitPolicy
 from skywander.domain.pier import PierSide, PierSidePreference, PierSideSelector
@@ -330,6 +330,9 @@ class MountService:
             self._trust = PositionTrust.TRUSTED
             self._parked = True
             log.info("restored parked position %s", snapshot.axes)
+        elif snapshot is not None:
+            # the last session ended without parking: the mount may be anywhere
+            log.warning("last session was not parked: reset at home or sync before goto")
         elif mode is StartupMode.ASSUME_HOME:
             self.reset_at_home()
         else:
@@ -453,6 +456,10 @@ class MountService:
             axis.stop()
 
     def set_site(self, site: Site) -> None:
+        """Update the site (clients such as Ekos send theirs). Switching hemisphere would
+        reinterpret the declination axis mid-session, so it needs a config change instead."""
+        if (site.latitude < 0) != (self.site.latitude < 0):
+            raise InvalidRequest("changing hemisphere requires editing the configuration")
         self._astrometry.set_site(site)
         geometry = GemGeometry(site.latitude)
         self._limits = LimitPolicy(self._limits.limits, geometry)

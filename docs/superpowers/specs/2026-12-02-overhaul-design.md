@@ -215,7 +215,9 @@ As chaves de fim de curso usadas hoje no homing **saem do projeto** (pedido do a
 vem sempre de um destes caminhos:
 
 1. Estado gravado com `parked=True` → posição restaurada, TRUSTED, estado PARKED.
-2. Senão, conforme `startup.mode`:
+2. Estado gravado com `parked=False` (a sessão anterior terminou sem park, por queda ou
+   reinício): **UNKNOWN**, nunca assume a home — a montagem pode estar em qualquer lugar.
+3. Sem estado gravado, conforme `startup.mode`:
    - `assume_home` (**padrão**, comportamento padrão do OnStepX): eixos = posição home
      (polo, contrapeso para baixo), TRUSTED. O usuário liga a montagem nessa posição e depois
      faz sync numa estrela.

@@ -110,3 +110,15 @@ def test_goto_home_returns_to_home(rig: Rig) -> None:
     assert status.at_home
     assert not status.tracking
     assert status.axes.axis2 == pytest.approx(-90, abs=0.02)
+
+
+def test_restart_after_unparked_session_does_not_assume_home(rig: Rig) -> None:
+    rig.service.startup(StartupMode.ASSUME_HOME)
+    rig.service.goto(rig.sky(ha=-40, dec=-30))
+    rig.run_until(lambda: finished(rig), timeout=120)
+    rig.service.park()
+    rig.run_until(lambda: finished(rig), timeout=180)
+    rig.service.unpark()  # session continues unparked, then the process dies
+    restarted = build_rig(store=rig.store, clock=rig.clock)
+    restarted.service.startup(StartupMode.ASSUME_HOME)
+    assert restarted.service.status().trust is PositionTrust.UNKNOWN

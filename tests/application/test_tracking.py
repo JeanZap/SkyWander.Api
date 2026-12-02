@@ -112,3 +112,13 @@ def test_status_reports_consistent_frames(rig: Rig) -> None:
         rig.astrometry.jnow_to_icrs(status.jnow, rig.clock.utc()), status.icrs
     ) < 1
     assert status.observed.ha == pytest.approx(10, abs=5 * ARCSEC)
+
+
+def test_site_update_cannot_switch_hemisphere(rig: Rig) -> None:
+    from skywander.astro.site import Site
+    from skywander.domain.errors import InvalidRequest
+
+    with pytest.raises(InvalidRequest):
+        rig.service.set_site(Site(latitude=45.0, longitude=-40.0))
+    rig.service.set_site(Site(latitude=-21.0, longitude=-40.0))
+    assert rig.service.site.latitude == -21.0
