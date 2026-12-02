@@ -15,6 +15,7 @@ from skywander.adapters.stellarium.protocol import (
     encode_position,
     frame_type,
 )
+from skywander.adapters.tcp import TcpServer
 from skywander.application.service import MountService
 from skywander.domain.errors import MountError
 
@@ -25,51 +26,29 @@ class StellariumFrontend:
     name = "stellarium"
 
     def __init__(self, host: str = "0.0.0.0", port: int = 10000, report_interval: float = 0.5):
-        self._host = host
-        self._port = port
+        self._server = TcpServer("stellarium", host, port, self._serve)
         self._report_interval = report_interval
-        self._server: asyncio.Server | None = None
         self._mount: MountService | None = None
-        self._clients: set[asyncio.Task[None]] = set()
 
     @property
     def port(self) -> int:
-        assert self._server is not None
-        return int(self._server.sockets[0].getsockname()[1])
+        return self._server.port
 
     async def start(self, mount: MountService) -> None:
         self._mount = mount
-        self._server = await asyncio.start_server(self._accept, self._host, self._port)
-        log.info("stellarium protocol listening on %s:%d", self._host, self.port)
+        await self._server.start()
 
     async def stop(self) -> None:
-        if self._server is not None:
-            self._server.close()
-            await self._server.wait_closed()
-        for task in list(self._clients):
-            task.cancel()
-        for task in list(self._clients):
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+        await self._server.stop()
 
-    async def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        task = asyncio.current_task()
-        assert task is not None
-        self._clients.add(task)
-        peer = writer.get_extra_info("peername")
-        log.info("stellarium client %s connected", peer)
+    async def _serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         reporter = asyncio.create_task(self._report(writer))
         try:
             await self._receive(reader)
-        except (ConnectionError, asyncio.IncompleteReadError):
-            pass
         finally:
             reporter.cancel()
             with contextlib.suppress(asyncio.CancelledError, ConnectionError):
                 await reporter
-            writer.close()
-            self._clients.discard(task)
-            log.info("stellarium client %s disconnected", peer)
 
     async def _receive(self, reader: asyncio.StreamReader) -> None:
         frames = FrameReader()
@@ -84,8 +63,9 @@ class StellariumFrontend:
         try:
             self._mount.goto(target)
         except MountError as error:
-            log.warning("stellarium goto RA %.4f Dec %.4f refused: %s",
-                        target.ra, target.dec, error)
+            log.warning(
+                "stellarium goto RA %.4f Dec %.4f refused: %s", target.ra, target.dec, error
+            )
 
     async def _report(self, writer: asyncio.StreamWriter) -> None:
         assert self._mount is not None
