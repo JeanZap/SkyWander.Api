@@ -6,13 +6,14 @@ from dataclasses import dataclass, field
 import pytest
 from helpers.rig import SITE, Rig, build_rig
 
-from skywander.application.status import MountState
+from skywander.application.status import AxisId, MountState
 from skywander.application.tracker import nearest_turn
 from skywander.astro.site import Site
-from skywander.config import StartupMode
+from skywander.config import MountConfig, StartupMode
 from skywander.domain.coordinates import AxisAngles, EquatorialCoordinate, HourAngleCoordinate
 from skywander.domain.errors import InvalidRequest
 from skywander.domain.geometry import GemGeometry
+from skywander.domain.limits import MountLimits
 from skywander.domain.pier import PierSide
 from skywander.domain.pointing_model import ModelTerms, PointingModel
 from skywander.persistence.store import MemoryModelStore
@@ -205,17 +206,72 @@ def test_set_site_keeps_model_terms(rig: Rig) -> None:
     assert model.latitude == -21.0
 
 
-def test_failed_fit_keeps_session_and_saved_model(rig: Rig) -> None:
+def test_failed_fit_drops_last_star_so_it_can_be_retried(rig: Rig) -> None:
     rig.model_store.save(TRUE_TERMS)
+    mount = TrueMount(TRUE_TERMS)
+    rig.service.reset_at_home()
+    rig.service.align_start(2)
+    target = rig.sky(-30, -30)
+    goto(rig, target)
+    add_star(rig, mount)
+    with pytest.raises(InvalidRequest):
+        rig.service.align_add_star()  # the same star twice cannot constrain the model
+    alignment = rig.service.status().alignment
+    assert alignment.active
+    assert alignment.stars_recorded == alignment.stars_expected - 1
+    assert not alignment.model_active
+    assert rig.model_store.load() == TRUE_TERMS
+
+    second = rig.sky(30, -40)
+    goto(rig, second)
+    center_on(rig, second, mount)
+    add_star(rig, mount)
+    alignment = rig.service.status().alignment
+    assert not alignment.active
+    assert alignment.model_active
+    assert rig.model_store.load() == alignment.terms
+
+
+def test_sync_after_failed_fit_retries_the_last_star(rig: Rig) -> None:
     rig.service.reset_at_home()
     rig.service.align_start(2)
     target = rig.sky(-30, -30)
     goto(rig, target)
     rig.service.align_add_star()
     with pytest.raises(InvalidRequest):
-        rig.service.align_add_star()  # the same star twice cannot constrain the model
+        rig.service.sync(target)
+    assert rig.service.status().alignment.stars_recorded == 1
+
+
+def test_automatic_meridian_flip_keeps_the_user_goto_target() -> None:
+    rig = build_rig(
+        config=MountConfig(auto_meridian_flip=True), limits=MountLimits(meridian_west=0.5)
+    )
+    rig.service.reset_at_home()
+    target = rig.sky(ha=-1, dec=-30)
+    goto(rig, target)
+    rig.service.move_axis(AxisId.SECONDARY, 0.1)  # the user nudges off the goto target
+    rig.run(5)
+    rig.service.move_axis(AxisId.SECONDARY, 0.0)
+    rig.run(8 * 60, period=1.0)
+    rig.run_until(lambda: not_slewing(rig), timeout=120)
+    assert rig.service.status().pier_side is PierSide.EAST  # the flip happened
+
+    rig.service.align_start(2)
+    rig.service.align_add_star()  # star 1 syncs on the last user goto target
+    icrs = rig.service.status().icrs
+    assert abs(icrs.dec - target.dec) * 3600 < 30
+
+
+def test_reset_at_home_ends_alignment_session(rig: Rig) -> None:
+    rig.model_store.save(TRUE_TERMS)
+    rig.service.reset_at_home()
+    rig.service.align_start(3)
+    goto(rig, rig.sky(-30, -30))
+    rig.service.align_add_star()
+    rig.service.reset_at_home()
     alignment = rig.service.status().alignment
-    assert alignment.active
-    assert alignment.stars_recorded == 2
+    assert not alignment.active
+    assert alignment.stars_recorded == 0
     assert not alignment.model_active
     assert rig.model_store.load() == TRUE_TERMS

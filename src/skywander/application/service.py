@@ -239,6 +239,10 @@ class MountService:
         """Declare that the mount sits at the home position now (OnStepX "reset at home")."""
         self._require_unparked()
         self._require_no_operation("reset at home")
+        if self._alignment is not None:
+            # the axis counters restart from home: earlier stars no longer share their frame
+            log.warning("reset at home ends the alignment session; its stars are discarded")
+            self._alignment = None
         self._stop_all_motion()
         self._tracking = False
         self._target = None
@@ -348,6 +352,12 @@ class MountService:
         self, target: EquatorialCoordinate, preference: PierSidePreference | None = None
     ) -> None:
         """Slew to `target` (ICRS) and track it."""
+        self._goto(target, preference)
+        self._last_goto_target = target
+
+    def _goto(
+        self, target: EquatorialCoordinate, preference: PierSidePreference | None = None
+    ) -> None:
         self._require_unparked()
         self._require_trusted()
         if self._operation is not None:
@@ -360,7 +370,6 @@ class MountService:
             self._tracking = True
             self._first_goto = False
         self._target = target if self._tracking else None
-        self._last_goto_target = target
         self._last_error = None
         self._start(
             GotoOperation(
@@ -568,8 +577,6 @@ class MountService:
         session = self._alignment
         if session is None:
             raise InvalidRequest("no alignment in progress")
-        if len(session.stars) >= session.expected:
-            raise InvalidRequest("alignment already has all its stars; start it again")
         if target is None:
             self._require_trusted()
             target = self._last_goto_target
@@ -589,7 +596,11 @@ class MountService:
             self._finish_alignment(session)
 
     def _finish_alignment(self, session: _AlignmentSession) -> None:
-        result = fit_model(session.stars, self.geometry.latitude)  # InvalidRequest on failure
+        try:
+            result = fit_model(session.stars, self.geometry.latitude)
+        except InvalidRequest:
+            session.stars.pop()  # let the user re-centre and add the last star again
+            raise
         self._install_model(result.model)
         self._rms_arcsec = result.rms_arcsec
         self._alignment = None
@@ -683,7 +694,7 @@ class MountService:
         if flip is not None and self._config.auto_meridian_flip and self._tracking:
             log.info("automatic meridian flip")
             try:
-                self.goto(self._current_icrs(pointing), flip)
+                self._goto(self._current_icrs(pointing), flip)
                 return
             except Exception as error:
                 log.warning("automatic meridian flip refused: %s", error)
