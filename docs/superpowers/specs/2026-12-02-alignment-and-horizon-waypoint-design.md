@@ -14,7 +14,10 @@ lado atual do pilar, `home` = posição home em coordenadas de montagem (h = 90�
 - Se `altitude < 10°` e `|HA de partida| > 90°` → waypoint `(h120, polo)`.
 - Senão, se `altitude < 20°` e `|latitude| < 45°` e
   (norte: `dec ≤ 90° − lat`; sul: `dec ≥ −90° − lat`) → waypoint `(h135, polo)`.
-- O waypoint é convertido para eixos **no lado atual do pilar**; depois vem a home e o alvo.
+- O waypoint vira eixos com a fórmula do lado EAST (`axis1 = h`, `axis2 = polo`), **independente do lado
+  atual** — no OnStepX o destino é a posição home, cujo lado do pilar é `NONE`, e `mountToInstrument`
+  trata `NONE` como EAST. Resultado simétrico em torno da home (eixo1 = 90°): 60° partindo do lado
+  EAST, 120° partindo do lado WEST. Depois vem a home e o alvo.
 - Vale para goto, goto_home e park sempre que o lado do pilar muda e `meridian_flip_waypoint` está ligado.
 
 ## 2. Modelo de apontamento (OnStepX `GeoAlign`, montagem equatorial alemã)
