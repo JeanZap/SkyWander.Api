@@ -6,6 +6,7 @@ from typing import Any, cast
 
 from skywander.application.service import MountService
 from skywander.application.status import (
+    AlignmentStatus,
     AxisId,
     GuideDirection,
     MountState,
@@ -18,6 +19,7 @@ from skywander.astro.site import Site
 from skywander.domain.coordinates import AxisAngles, EquatorialCoordinate
 from skywander.domain.errors import MountError
 from skywander.domain.pier import PierSide
+from skywander.domain.pointing_model import ModelTerms
 
 
 def default_status() -> MountStatus:
@@ -38,6 +40,7 @@ def default_status() -> MountStatus:
         slewing=False,
         pulse_guiding=False,
         last_error=None,
+        alignment=AlignmentStatus(False, 0, 0, False, None, ModelTerms()),
     )
 
 

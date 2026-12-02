@@ -7,7 +7,7 @@ Motion happens in `tick()`, which `run()` calls about ten times a second.
 import asyncio
 import contextlib
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from skywander.application.goto import Destination, GotoOperation, fixed
 from skywander.application.limits_monitor import LimitsMonitor, meridian_flip_preference
@@ -15,6 +15,7 @@ from skywander.application.motion_rates import direction_to_axis_rates
 from skywander.application.operation import Operation, OperationState
 from skywander.application.status import (
     SIDEREAL_ARCSEC_PER_SECOND,
+    AlignmentStatus,
     AxisId,
     GuideDirection,
     MountState,
@@ -34,14 +35,22 @@ from skywander.domain.errors import Busy, InvalidRequest, NotTrusted, OutsideLim
 from skywander.domain.geometry import GemGeometry
 from skywander.domain.limits import LimitPolicy
 from skywander.domain.pier import PierSide, PierSidePreference, PierSideSelector
+from skywander.domain.pointing_model import (
+    AlignmentStar,
+    ModelTerms,
+    PointingModel,
+    fit_model,
+)
 from skywander.motion.axis import Axis
-from skywander.persistence.store import MountSnapshot, StateStore
+from skywander.persistence.store import MemoryModelStore, ModelStore, MountSnapshot, StateStore
 
 log = logging.getLogger(__name__)
 
 TICK_SECONDS = 0.1
 POSITION_TOLERANCE_DEG = 0.01
 SETTLED_RATE_DEG_S = 0.001
+MIN_ALIGNMENT_STARS = 2
+MAX_ALIGNMENT_STARS = 9  # OnStepX ALIGN_MAX_STARS for a GEM
 
 
 @dataclass(frozen=True)
@@ -55,6 +64,12 @@ class _Pointing:
 class _GuidePulse:
     direction: GuideDirection
     until: float
+
+
+@dataclass
+class _AlignmentSession:
+    expected: int
+    stars: list[AlignmentStar]
 
 
 @dataclass(frozen=True)
@@ -73,6 +88,7 @@ class MountService:
         limits: LimitPolicy,
         store: StateStore,
         config: MountConfig,
+        model_store: ModelStore | None = None,
     ) -> None:
         self._axes = (axis1, axis2)
         self._astrometry = astrometry
@@ -80,6 +96,7 @@ class MountService:
         self._limits = limits
         self._store = store
         self._config = config
+        self._model_store = model_store or MemoryModelStore()
         self._selector = PierSideSelector()
         self._tracker = Tracker(astrometry, limits.geometry)
         self._limits_monitor = LimitsMonitor()
@@ -101,6 +118,9 @@ class MountService:
         self._on_operation_done: list[tuple[OperationState, str | None]] = []
         self._last_error: str | None = None
         self._park_axes: AxisAngles | None = None
+        self._last_goto_target: EquatorialCoordinate | None = None
+        self._alignment: _AlignmentSession | None = None
+        self._rms_arcsec: float | None = None
         self._last_tick = clock.monotonic()
         self._wake = asyncio.Event()
 
@@ -180,6 +200,19 @@ class MountService:
             or (any(self._manual_rates) and moving),
             pulse_guiding=bool(self._guides),
             last_error=self._last_error,
+            alignment=self._alignment_status(),
+        )
+
+    def _alignment_status(self) -> AlignmentStatus:
+        session = self._alignment
+        model = self.geometry.model
+        return AlignmentStatus(
+            active=session is not None,
+            stars_recorded=0 if session is None else len(session.stars),
+            stars_expected=0 if session is None else session.expected,
+            model_active=model is not None,
+            rms_arcsec=self._rms_arcsec if model is not None else None,
+            terms=ModelTerms.NONE if model is None else model.terms,
         )
 
     def destination_side(self, target: EquatorialCoordinate) -> PierSide:
@@ -222,7 +255,15 @@ class MountService:
         self._limits_monitor.reset()
 
     def sync(self, target: EquatorialCoordinate) -> None:
-        """Declare that the mount points at `target` (ICRS). Establishes position trust."""
+        """Declare that the mount points at `target` (ICRS). Establishes position trust.
+
+        During an alignment session the sync records an alignment star instead."""
+        if self._alignment is not None:
+            self.align_add_star(target)
+            return
+        self._sync(target)
+
+    def _sync(self, target: EquatorialCoordinate) -> None:
         self._require_unparked()
         self._require_no_operation("sync")
         if abs(target.dec) > self._config.sync_pole_limit:
@@ -319,6 +360,7 @@ class MountService:
             self._tracking = True
             self._first_goto = False
         self._target = target if self._tracking else None
+        self._last_goto_target = target
         self._last_error = None
         self._start(
             GotoOperation(
@@ -339,6 +381,10 @@ class MountService:
 
     def startup(self, mode: StartupMode) -> None:
         """Establish the position at boot: restored park, else assumed home (OnStepX)."""
+        terms = self._model_store.load()
+        if terms is not None:
+            self._install_model(PointingModel(terms, self.geometry.latitude))
+            log.info("restored pointing model %s", terms)
         snapshot = self._store.load()
         if snapshot is not None:
             self._park_axes = snapshot.park_axes
@@ -480,9 +526,88 @@ class MountService:
         if (site.latitude < 0) != (self.site.latitude < 0):
             raise InvalidRequest("changing hemisphere requires editing the configuration")
         self._astrometry.set_site(site)
-        geometry = GemGeometry(site.latitude)
+        model = self.geometry.model
+        self._set_geometry(
+            replace(
+                self.geometry,
+                latitude=site.latitude,
+                model=None if model is None else PointingModel(model.terms, site.latitude),
+            )
+        )
+
+    def _set_geometry(self, geometry: GemGeometry) -> None:
         self._limits = LimitPolicy(self._limits.limits, geometry)
         self._tracker = Tracker(self._astrometry, geometry)
+
+    def _install_model(self, model: PointingModel | None) -> None:
+        self._set_geometry(replace(self.geometry, model=model))
+
+    # ------------------------------------------------------------------ alignment
+
+    def align_start(self, stars: int) -> None:
+        """Open an alignment session of `stars` stars (OnStepX `:An#`); clears the model.
+
+        The saved model is kept until a new fit succeeds or the model is cleared, so a
+        session interrupted by a power cut leaves the previous model for the next boot."""
+        self._require_unparked()
+        self._require_no_operation("start alignment")
+        if not MIN_ALIGNMENT_STARS <= stars <= MAX_ALIGNMENT_STARS:
+            raise InvalidRequest(
+                f"alignment needs {MIN_ALIGNMENT_STARS} to {MAX_ALIGNMENT_STARS} stars"
+            )
+        self._install_model(None)
+        self._rms_arcsec = None
+        self._alignment = _AlignmentSession(stars, [])
+        log.info("alignment started: %d stars", stars)
+
+    def align_add_star(self, target: EquatorialCoordinate | None = None) -> None:
+        """Record that the centred star is `target` (ICRS), by default the last goto target
+        (OnStepX `:A+#`). The first star also syncs; the last one fits the model."""
+        self._require_unparked()
+        self._require_no_operation("add an alignment star")
+        session = self._alignment
+        if session is None:
+            raise InvalidRequest("no alignment in progress")
+        if len(session.stars) >= session.expected:
+            raise InvalidRequest("alignment already has all its stars; start it again")
+        if target is None:
+            self._require_trusted()
+            target = self._last_goto_target
+            if target is None:
+                raise InvalidRequest("no goto target to use as alignment star")
+        if not session.stars:
+            self._sync(target)
+        pointing = self._pointing()
+        observed = self._astrometry.icrs_to_observed(target, self._clock.utc())
+        raw = replace(self.geometry, model=None)
+        mount, side = raw.from_axes(pointing.axes, last_side=pointing.side)
+        session.stars.append(
+            AlignmentStar(HourAngleCoordinate(observed.ha, observed.dec), mount, side)
+        )
+        log.info("alignment star %d of %d recorded", len(session.stars), session.expected)
+        if len(session.stars) == session.expected:
+            self._finish_alignment(session)
+
+    def _finish_alignment(self, session: _AlignmentSession) -> None:
+        result = fit_model(session.stars, self.geometry.latitude)  # InvalidRequest on failure
+        self._install_model(result.model)
+        self._rms_arcsec = result.rms_arcsec
+        self._alignment = None
+        self._model_store.save(result.model.terms)
+        log.info(
+            "pointing model fitted (%s), rms %.1f arcsec: %s",
+            ", ".join(result.fitted), result.rms_arcsec, result.model.terms,
+        )
+
+    def align_clear(self) -> None:
+        """End any alignment session and remove the pointing model (OnStepX `:AC#`)."""
+        self._require_unparked()
+        self._require_no_operation("clear alignment")
+        self._alignment = None
+        self._rms_arcsec = None
+        self._install_model(None)
+        self._model_store.save(None)
+        log.info("pointing model cleared")
 
     # ------------------------------------------------------------------ control loop
 

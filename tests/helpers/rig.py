@@ -11,7 +11,12 @@ from skywander.domain.geometry import GemGeometry
 from skywander.domain.limits import LimitPolicy, MountLimits
 from skywander.motion.axis import Axis, AxisConfig
 from skywander.motion.simulated import SimulatedDriver
-from skywander.persistence.store import MemoryStateStore, StateStore
+from skywander.persistence.store import (
+    MemoryModelStore,
+    MemoryStateStore,
+    ModelStore,
+    StateStore,
+)
 
 SITE = Site(latitude=-20.3367, longitude=-40.3351, elevation=6.0)
 START = datetime(2026, 12, 2, 23, 0, tzinfo=UTC)
@@ -26,6 +31,7 @@ class Rig:
     axis1: Axis
     axis2: Axis
     store: StateStore
+    model_store: ModelStore
 
     def run(self, seconds: float, period: float = 0.1) -> None:
         for _ in range(round(seconds / period)):
@@ -51,6 +57,7 @@ def build_rig(
     store: StateStore | None = None,
     limits: MountLimits | None = None,
     clock: FakeClock | None = None,
+    model_store: ModelStore | None = None,
 ) -> Rig:
     clock = clock or FakeClock(START)
     axis_config = AxisConfig(microsteps=16)
@@ -67,6 +74,7 @@ def build_rig(
     astrometry = ErfaAstrometry(SITE)
     axis1, axis2 = make_axis(), make_axis()
     store = store or MemoryStateStore()
+    model_store = model_store or MemoryModelStore()
     service = MountService(
         axis1=axis1,
         axis2=axis2,
@@ -75,5 +83,6 @@ def build_rig(
         limits=LimitPolicy(limits or MountLimits(), GemGeometry(SITE.latitude)),
         store=store,
         config=config or MountConfig(),
+        model_store=model_store,
     )
-    return Rig(service, clock, astrometry, axis1, axis2, store)
+    return Rig(service, clock, astrometry, axis1, axis2, store, model_store)

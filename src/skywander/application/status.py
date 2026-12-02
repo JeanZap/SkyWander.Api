@@ -7,6 +7,7 @@ from enum import Enum
 from skywander.astro.astrometry import ObservedPosition
 from skywander.domain.coordinates import AxisAngles, EquatorialCoordinate
 from skywander.domain.pier import PierSide
+from skywander.domain.pointing_model import ModelTerms
 
 SIDEREAL_ARCSEC_PER_SECOND = 15.041067
 
@@ -55,6 +56,18 @@ class AxisId(Enum):
 
 
 @dataclass(frozen=True)
+class AlignmentStatus:
+    """Alignment session progress and the pointing model in use (terms in arc-seconds)."""
+
+    active: bool
+    stars_recorded: int
+    stars_expected: int
+    model_active: bool
+    rms_arcsec: float | None
+    terms: ModelTerms
+
+
+@dataclass(frozen=True)
 class MountStatus:
     utc: datetime
     state: MountState
@@ -72,3 +85,4 @@ class MountStatus:
     slewing: bool
     pulse_guiding: bool
     last_error: str | None
+    alignment: AlignmentStatus

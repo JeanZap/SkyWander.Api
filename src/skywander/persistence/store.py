@@ -1,15 +1,17 @@
-"""Mount state that survives restarts (written atomically, like OnStepX park records)."""
+"""Mount state and pointing model that survive restarts (written atomically, like OnStepX
+park records)."""
 
 import json
 import logging
 import os
 import tempfile
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path
 from typing import Any, Protocol
 
 from skywander.domain.coordinates import AxisAngles
 from skywander.domain.pier import PierSide
+from skywander.domain.pointing_model import ModelTerms
 
 log = logging.getLogger(__name__)
 
@@ -48,6 +50,20 @@ def _axes_from_json(value: Any) -> AxisAngles | None:
     return None if value is None else AxisAngles(float(value[0]), float(value[1]))
 
 
+def _write_atomically(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary = tempfile.mkstemp(dir=path.parent, prefix=".state-")
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+            json.dump(data, handle, indent=2)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        Path(temporary).unlink(missing_ok=True)
+        raise
+
+
 class JsonStateStore:
     def __init__(self, path: Path) -> None:
         self._path = path
@@ -80,14 +96,46 @@ class JsonStateStore:
             "park_axes": _axes_to_json(snapshot.park_axes),
             "park_side": None if snapshot.park_side is None else snapshot.park_side.value,
         }
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        descriptor, temporary = tempfile.mkstemp(dir=self._path.parent, prefix=".state-")
+        _write_atomically(self._path, data)
+
+
+class ModelStore(Protocol):
+    """The pointing model in use; `None` means no model (cleared or never aligned)."""
+
+    def load(self) -> ModelTerms | None: ...
+
+    def save(self, terms: ModelTerms | None) -> None: ...
+
+
+class MemoryModelStore:
+    def __init__(self) -> None:
+        self._terms: ModelTerms | None = None
+
+    def load(self) -> ModelTerms | None:
+        return self._terms
+
+    def save(self, terms: ModelTerms | None) -> None:
+        self._terms = terms
+
+
+class JsonModelStore:
+    """Model terms in arc-seconds, `{"terms": null}` once cleared."""
+
+    def __init__(self, path: Path) -> None:
+        self._path = path
+
+    def load(self) -> ModelTerms | None:
         try:
-            with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
-                json.dump(data, handle, indent=2)
-                handle.flush()
-                os.fsync(handle.fileno())
-            os.replace(temporary, self._path)
-        except BaseException:
-            Path(temporary).unlink(missing_ok=True)
-            raise
+            data = json.loads(self._path.read_text(encoding="utf-8"))
+            terms = data["terms"]
+            if terms is None:
+                return None
+            return ModelTerms(**{f.name: float(terms[f.name]) for f in fields(ModelTerms)})
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            log.warning("ignoring unreadable pointing model %s: %s", self._path, error)
+            return None
+
+    def save(self, terms: ModelTerms | None) -> None:
+        _write_atomically(self._path, {"terms": None if terms is None else asdict(terms)})

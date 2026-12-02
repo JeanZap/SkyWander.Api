@@ -15,7 +15,7 @@ from skywander.domain.geometry import GemGeometry
 from skywander.domain.limits import LimitPolicy
 from skywander.motion.axis import Axis
 from skywander.motion.driver import AxisDriver
-from skywander.persistence.store import JsonStateStore, StateStore
+from skywander.persistence.store import JsonModelStore, JsonStateStore, ModelStore, StateStore
 
 log = logging.getLogger(__name__)
 
@@ -74,7 +74,12 @@ def build_axes(config: AppConfig, clock: Clock) -> tuple[list[Axis], list[AxisDr
     return axes, drivers
 
 
-def build(config: AppConfig, clock: Clock, store: StateStore | None = None) -> Application:
+def build(
+    config: AppConfig,
+    clock: Clock,
+    store: StateStore | None = None,
+    model_store: ModelStore | None = None,
+) -> Application:
     frontend_factories = {name: plugins.frontend_factory(name) for name in config.frontends}
     axes, drivers = build_axes(config, clock)
     astrometry = ErfaAstrometry(config.site)
@@ -86,6 +91,8 @@ def build(config: AppConfig, clock: Clock, store: StateStore | None = None) -> A
         limits=LimitPolicy(config.limits, GemGeometry(config.site.latitude)),
         store=store or JsonStateStore(config.state_path),
         config=config.mount,
+        model_store=model_store
+        or JsonModelStore(config.state_path.with_name("pointing_model.json")),
     )
     frontends = [
         factory(config.frontends[name]) for name, factory in frontend_factories.items()

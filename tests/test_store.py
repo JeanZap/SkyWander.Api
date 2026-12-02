@@ -2,7 +2,14 @@ from pathlib import Path
 
 from skywander.domain.coordinates import AxisAngles
 from skywander.domain.pier import PierSide
-from skywander.persistence.store import JsonStateStore, MemoryStateStore, MountSnapshot
+from skywander.domain.pointing_model import ModelTerms
+from skywander.persistence.store import (
+    JsonModelStore,
+    JsonStateStore,
+    MemoryModelStore,
+    MemoryStateStore,
+    MountSnapshot,
+)
 
 SNAPSHOT = MountSnapshot(
     axes=AxisAngles(91.5, -89.25),
@@ -46,3 +53,34 @@ def test_memory_store_round_trip() -> None:
     assert store.load() is None
     store.save(SNAPSHOT)
     assert store.load() == SNAPSHOT
+
+
+TERMS = ModelTerms(ih=200.5, id=-150.0, pz=600.0, pa=-400.0, do=120.0, pd=1.0, df=2.0, tf=3.0)
+
+
+def test_json_model_store_round_trip(tmp_path: Path) -> None:
+    store = JsonModelStore(tmp_path / "pointing_model.json")
+    store.save(TERMS)
+    assert JsonModelStore(tmp_path / "pointing_model.json").load() == TERMS
+    assert [p.name for p in tmp_path.iterdir()] == ["pointing_model.json"]
+
+
+def test_json_model_store_saves_cleared_model(tmp_path: Path) -> None:
+    store = JsonModelStore(tmp_path / "pointing_model.json")
+    store.save(TERMS)
+    store.save(None)
+    assert store.load() is None
+
+
+def test_json_model_store_ignores_missing_or_corrupt_file(tmp_path: Path) -> None:
+    path = tmp_path / "pointing_model.json"
+    assert JsonModelStore(path).load() is None
+    path.write_text("{not json")
+    assert JsonModelStore(path).load() is None
+
+
+def test_memory_model_store_round_trip() -> None:
+    store = MemoryModelStore()
+    assert store.load() is None
+    store.save(TERMS)
+    assert store.load() == TERMS

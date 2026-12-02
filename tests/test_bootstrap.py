@@ -11,8 +11,9 @@ from skywander.application.service import MountService
 from skywander.application.status import PositionTrust
 from skywander.astro.clock import FakeClock
 from skywander.bootstrap import build
-from skywander.config import ConfigError, parse_config
-from skywander.persistence.store import MemoryStateStore
+from skywander.config import ConfigError, StartupMode, parse_config
+from skywander.domain.pointing_model import ModelTerms
+from skywander.persistence.store import JsonModelStore, MemoryStateStore
 
 CLOCK = FakeClock(datetime(2026, 12, 2, 23, tzinfo=UTC))
 
@@ -41,6 +42,20 @@ def test_build_wires_simulated_mount_without_trust() -> None:
     app = build(config(), CLOCK, store=MemoryStateStore())
     assert app.service.status().trust is PositionTrust.UNKNOWN
     assert app.frontends == []
+
+
+def test_build_loads_pointing_model_next_to_state_file(tmp_path: Path) -> None:
+    terms = ModelTerms(ih=120.0, pz=-30.0)
+    JsonModelStore(tmp_path / "pointing_model.json").save(terms)
+    raw = {
+        "site": {"latitude": -20.0, "longitude": -40.0},
+        "state": {"path": str(tmp_path / "state.json")},
+    }
+    app = build(parse_config(raw), CLOCK, store=MemoryStateStore())
+    app.service.startup(StartupMode.ASSUME_HOME)
+    alignment = app.service.status().alignment
+    assert alignment.model_active
+    assert alignment.terms == terms
 
 
 def test_unknown_frontend_is_a_config_error() -> None:
