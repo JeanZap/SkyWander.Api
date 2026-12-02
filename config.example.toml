@@ -1,4 +1,5 @@
-# SkyWander — exemplo de configuração (Raspberry Pi com dois A4988).
+# SkyWander — exemplo de configuração para a placa controladora (Pi Zero 2 W + 2x TMC2209).
+# Fiação antiga (A4988, passo inteiro): microsteps = 1, sem enable_pin.
 # Copie para /etc/skywander/config.toml e ajuste. Todos os ângulos em graus.
 
 [site]
@@ -41,7 +42,7 @@ path = "/var/lib/skywander/state.json"
 [axes.ra]
 driver = "gpio"
 motor_steps_per_rev = 200
-microsteps = 1            # MS1..MS3 do A4988 fixos em passo inteiro
+microsteps = 16           # TMC2209 em modo standalone
 gear_ratio = 99.5
 reversed = false          # confira com `skywander diag jog ra 5` (docs/commissioning.md)
 backlash_steps = 0
@@ -52,12 +53,13 @@ abort_deceleration_deg_s2 = 8.0
 [axes.ra.driver_options]
 step_pin = 19
 dir_pin = 26
-# enable_pin = 21
+enable_pin = 27
+enable_active_low = true
 
 [axes.dec]
 driver = "gpio"
 motor_steps_per_rev = 200
-microsteps = 1
+microsteps = 16
 gear_ratio = 99.5
 reversed = false
 backlash_steps = 0
@@ -68,6 +70,8 @@ abort_deceleration_deg_s2 = 8.0
 [axes.dec.driver_options]
 step_pin = 2
 dir_pin = 3
+enable_pin = 17
+enable_active_low = true
 
 [frontends.stellarium]
 port = 10000
@@ -81,11 +85,19 @@ port = 7624
 [frontends.alpaca]
 port = 11111
 
-[frontends.button]
-pin = 17
-active_low = true
+# Botões físicos. Ações: goto_home | park | park_and_shutdown | abort | toggle_tracking
+[[frontends.button.buttons]]
+pin = 21
+action = "park_and_shutdown"   # estaciona e desliga o Pi (sem chaves de fim de curso,
+active_low = true              # estacionar antes de desligar preserva a posição)
 debounce_ms = 50
-action = "goto_home"
+# [[frontends.button.buttons]] # botão de home: escolha um pino livre (o 17 agora é EN do DEC)
+# pin = 4
+# action = "goto_home"
+
+[frontends.led]
+pin = 20                       # aceso = estacionado, pisca lento = rastreando,
+active_high = true             # pisca rápido = movendo, tremula = erro
 
 [frontends.gamepad]
 max_rate_deg_s = 2.0
