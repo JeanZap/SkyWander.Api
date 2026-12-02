@@ -23,6 +23,7 @@ from skywander.application.status import (
     TrackingRate,
 )
 from skywander.application.tracker import Tracker, axes_for_target
+from skywander.application.waypoints import avoidance_waypoint
 from skywander.astro.astrometry import Astrometry, ObservedPosition
 from skywander.astro.clock import Clock
 from skywander.astro.site import Site
@@ -282,8 +283,25 @@ class MountService:
 
         legs: list[Destination] = [moving_target]
         if side is not pointing.side and self._config.meridian_flip_waypoint:
-            legs.insert(0, fixed(self.home_axes))
+            legs[0:0] = self._flip_legs(pointing)
         return _GotoPlan(side, legs)
+
+    def _flip_legs(self, pointing: _Pointing) -> list[Destination]:
+        """Legs before the destination on a pier flip: optional horizon avoidance, then home."""
+        home = self.geometry.from_axes(self.home_axes, last_side=None)[0]
+        waypoint = avoidance_waypoint(
+            pointing.position,
+            self.geometry.altitude(pointing.position),
+            pointing.side,
+            pointing.position.ha,
+            self.geometry.latitude,
+            home,
+        )
+        legs: list[Destination] = []
+        if waypoint is not None:
+            legs.append(fixed(self.geometry.to_axes(waypoint, pointing.side)))
+        legs.append(fixed(self.home_axes))
+        return legs
 
     def goto(
         self, target: EquatorialCoordinate, preference: PierSidePreference | None = None
@@ -389,8 +407,9 @@ class MountService:
     def _axes_goto(self, axes: AxisAngles, kind: MountState = MountState.SLEWING) -> GotoOperation:
         legs: list[Destination] = [fixed(axes)]
         side = self.geometry.from_axes(axes, last_side=self._pier_side)[1]
-        if side is not self._pointing().side and self._config.meridian_flip_waypoint:
-            legs.insert(0, fixed(self.home_axes))
+        pointing = self._pointing()
+        if side is not pointing.side and self._config.meridian_flip_waypoint:
+            legs[0:0] = self._flip_legs(pointing)
         return GotoOperation(
             self._axes, legs, self._config.goto_rate_deg_s, settle_seconds=0.0, kind=kind
         )
